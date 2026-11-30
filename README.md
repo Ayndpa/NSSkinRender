@@ -17,8 +17,3 @@ A Swift Package for rendering Minecraft character skins in 3D with SceneKit and 
 - `SceneKitCharacterViewController`: AppKit character controller
 - `TextureProcessor`: skin texture processing
 - `PlayerModel`: Steve / Alex model definitions
-
-## Requirements
-
-- macOS 14+
-- Swift 5.9+
