@@ -131,7 +131,7 @@ public class SceneKitCharacterViewController: NSViewController {
   }
 
   public override func loadView() {
-    scnView = SCNView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    scnView = CharacterSCNView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     self.view = scnView
   }
 
