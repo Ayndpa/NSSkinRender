@@ -91,104 +91,74 @@ public enum TextureProcessor {
   /// - Returns: Result containing rotated image or error
   public static func rotate(_ image: NSImage, degrees: CGFloat) -> Result<NSImage, Error> {
     let radians = degrees * .pi / 180.0
-    let originalSize = image.size
-
-    guard originalSize.width > 0 && originalSize.height > 0 else {
-      return .failure(.invalidImageSize(width: originalSize.width, height: originalSize.height))
+    return transformed(image) { context, width, height in
+      context.translateBy(x: width / 2, y: height / 2)
+      context.rotate(by: radians)
+      context.translateBy(x: -width / 2, y: -height / 2)
     }
-
-    let newImage = NSImage(size: originalSize)
-    newImage.lockFocus()
-
-    // Disable interpolation to preserve pixel-perfect rendering
-    guard let context = NSGraphicsContext.current else {
-      newImage.unlockFocus()
-      return .failure(.graphicsContextUnavailable)
-    }
-
-    context.imageInterpolation = .none
-    context.shouldAntialias = false
-    context.cgContext.interpolationQuality = .none
-
-    let transform = NSAffineTransform()
-    transform.translateX(by: originalSize.width / 2, yBy: originalSize.height / 2)
-    transform.rotate(byRadians: radians)
-    transform.translateX(by: -originalSize.width / 2, yBy: -originalSize.height / 2)
-    transform.concat()
-
-    image.draw(
-      at: NSPoint.zero,
-      from: NSRect.zero,
-      operation: .copy,
-      fraction: 1.0
-    )
-
-    newImage.unlockFocus()
-    return .success(newImage)
   }
 
   /// Flip an image horizontally
   /// - Parameter image: Source image to flip
   /// - Returns: Result containing horizontally flipped image or error
   public static func flipHorizontally(_ image: NSImage) -> Result<NSImage, Error> {
-    let size = image.size
-
-    guard size.width > 0 && size.height > 0 else {
-      return .failure(.invalidImageSize(width: size.width, height: size.height))
+    transformed(image) { context, width, _ in
+      context.translateBy(x: width, y: 0)
+      context.scaleBy(x: -1, y: 1)
     }
-
-    let newImage = NSImage(size: size)
-    newImage.lockFocus()
-
-    guard let context = NSGraphicsContext.current else {
-      newImage.unlockFocus()
-      return .failure(.graphicsContextUnavailable)
-    }
-
-    context.imageInterpolation = .none
-    context.shouldAntialias = false
-    context.cgContext.interpolationQuality = .none
-
-    let transform = NSAffineTransform()
-    transform.translateX(by: size.width, yBy: 0)
-    transform.scaleX(by: -1, yBy: 1)
-    transform.concat()
-
-    image.draw(at: .zero, from: NSRect(origin: .zero, size: size), operation: .copy, fraction: 1.0)
-    newImage.unlockFocus()
-    return .success(newImage)
   }
 
   /// Flip an image vertically
   /// - Parameter image: Source image to flip
   /// - Returns: Result containing vertically flipped image or error
   public static func flipVertically(_ image: NSImage) -> Result<NSImage, Error> {
-    let size = image.size
+    transformed(image) { context, _, height in
+      context.translateBy(x: 0, y: height)
+      context.scaleBy(x: 1, y: -1)
+    }
+  }
 
+  /// Redraw an image through an affine transform into a bitmap of exactly the source's
+  /// pixel size.
+  ///
+  /// Uses a plain `CGContext` instead of `NSImage.lockFocus()`: lockFocus allocates a
+  /// backing store at the screen's scale (2x/4x pixels on Retina) plus cached
+  /// representations, which wastes memory and blurs the pixel-art texture.
+  private static func transformed(
+    _ image: NSImage,
+    apply: (CGContext, CGFloat, CGFloat) -> Void
+  ) -> Result<NSImage, Error> {
+    let size = image.size
     guard size.width > 0 && size.height > 0 else {
       return .failure(.invalidImageSize(width: size.width, height: size.height))
     }
+    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return .failure(.cgImageConversionFailed)
+    }
 
-    let newImage = NSImage(size: size)
-    newImage.lockFocus()
-
-    guard let context = NSGraphicsContext.current else {
-      newImage.unlockFocus()
+    let width = cgImage.width
+    let height = cgImage.height
+    guard let context = CGContext(
+      data: nil,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: width * 4,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
       return .failure(.graphicsContextUnavailable)
     }
 
-    context.imageInterpolation = .none
-    context.shouldAntialias = false
-    context.cgContext.interpolationQuality = .none
+    context.interpolationQuality = .none
+    context.setShouldAntialias(false)
+    apply(context, CGFloat(width), CGFloat(height))
+    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-    let transform = NSAffineTransform()
-    transform.translateX(by: 0, yBy: size.height)
-    transform.scaleX(by: 1, yBy: -1)
-    transform.concat()
-
-    image.draw(at: .zero, from: NSRect(origin: .zero, size: size), operation: .copy, fraction: 1.0)
-    newImage.unlockFocus()
-    return .success(newImage)
+    guard let result = context.makeImage() else {
+      return .failure(.graphicsContextUnavailable)
+    }
+    return .success(NSImage(cgImage: result, size: size))
   }
 
   /// Check if an image contains transparent pixels

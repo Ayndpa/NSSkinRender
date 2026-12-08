@@ -14,6 +14,9 @@ extension SceneKitCharacterViewController {
     scnView.allowsCameraControl = true
     scnView.backgroundColor = backgroundColor
     scnView.showsStatistics = debugMode
+
+    // Back face textures with reusable MTLTextures on the view's own GPU
+    materialFactory.textureDevice = scnView.device
     
     // Enable antialiasing and optimize rendering quality
     scnView.antialiasingMode = .multisampling4X
@@ -130,7 +133,9 @@ extension SceneKitCharacterViewController {
     light.shadowMode = .deferred
     light.shadowRadius = 5.0
     light.shadowColor = NSColor.black.withAlphaComponent(0.55)  // Enhance shadow depth
-    light.shadowMapSize = CGSize(width: 2048, height: 2048)
+    // 1024² is plenty for a single small character with soft (radius 5) shadows and
+    // uses a quarter of the GPU memory of a 2048² map.
+    light.shadowMapSize = CGSize(width: 1024, height: 1024)
     light.shadowBias = 2.0
     light.shadowSampleCount = 32
   }

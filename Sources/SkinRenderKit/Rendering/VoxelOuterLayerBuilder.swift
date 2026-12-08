@@ -3,11 +3,11 @@
 //  SkinRenderKit
 //
 //  Builds voxel-based overlay layers (hat, jacket, sleeves) from Minecraft skin textures.
-//  Optimized version: Use configuration struct, enforce baseSize, batch processing optimization
 //
 
 import AppKit
 import SceneKit
+import simd
 
 /// Voxel overlay configuration parameters
 struct VoxelOverlayConfig {
@@ -19,7 +19,7 @@ struct VoxelOverlayConfig {
   let voxelSize: CGFloat
   /// Voxel thickness, if nil use size difference
   let voxelThickness: CGFloat?
-  
+
   init(
     boxSize: SCNVector3,
     baseSize: SCNVector3,
@@ -35,33 +35,23 @@ struct VoxelOverlayConfig {
 
 /// Builder responsible for constructing voxelized overlay layers (hat, jacket, sleeves)
 /// from a Minecraft skin texture. Each visible pixel on the specified cube faces is
-/// represented as a tiny SCNBox ("voxel") to give the outer layer extra depth.
+/// represented as a tiny box ("voxel") to give the outer layer extra depth.
 ///
-/// Optimized version:
-/// - Use configuration struct to simplify interface
-/// - Enforce baseSize, simplify logic
-/// - Material cache optimization
-/// - Batch processing optimization
-/// - Texture crop cache
-/// - CGContext reuse
-/// - Phase 2 optimization: Inline voxel merging (reduce node count)
+/// Memory layout:
+/// - Consecutive same-color pixels in a row are merged into a single box.
+/// - All opaque boxes of one overlay are baked into **one** `SCNGeometry` on a single child
+///   node, instead of one `SCNNode` + `SCNBox` per segment. This turns
+///   hundreds/thousands of nodes, geometries and GPU buffers into a single mesh.
+/// - Opaque voxels share one material and get their color from per-vertex colors.
+/// - Semi-transparent voxels (rare in real skins) stay as individual child nodes, exactly
+///   like the previous implementation, so SceneKit keeps sorting/blending them per node
+///   and their look is unchanged.
+/// - Voxel children keep the default `renderingOrder` (0) like before; the overlay node's own
+///   `renderingOrder` is set by the caller but never applied to its children, so draw order
+///   (and therefore blending of translucent voxels) matches the previous implementation.
 final class VoxelOuterLayerBuilder {
-  
-  // MARK: - Caches
-  
-  /// Material cache: Use color RGB values as keys to reuse materials
-  private var materialCache: [UInt32: SCNMaterial] = [:]
-  
-  /// Texture cache: Used to cache crop results
-  private let textureCache: TextureCache
-  
-  // Note: CGContext cannot be truly reused because its data is read-only
-  // Need to create new context each time, so removed context caching
-  // Performance impact is small because context creation overhead is minimal
 
-  init(textureCache: TextureCache? = nil) {
-    self.textureCache = textureCache ?? TextureCache()
-  }
+  init(textureCache: TextureCache? = nil) {}
 
   /// Build a voxel-based overlay node from the given skin texture and face specs.
   ///
@@ -73,7 +63,7 @@ final class VoxelOuterLayerBuilder {
   ///   - position: Position of the overlay node relative to its parent/group.
   ///   - name: Name to assign to the overlay node (for debugging).
   ///
-  /// - Returns: An SCNNode containing all voxel children.
+  /// - Returns: An SCNNode whose children hold the voxel geometry.
   func buildVoxelOverlay(
     from skinImage: NSImage,
     specs: [CubeFace.Spec],
@@ -85,14 +75,7 @@ final class VoxelOuterLayerBuilder {
     containerNode.name = name
     containerNode.position = position
     containerNode.renderingOrder = CharacterDimensions.RenderingOrder.outerLayers
-
-    populateVoxelOverlay(
-      in: containerNode,
-      from: skinImage,
-      specs: specs,
-      config: config
-    )
-
+    populate(containerNode, from: skinImage, specs: specs, config: config)
     return containerNode
   }
 
@@ -109,7 +92,7 @@ final class VoxelOuterLayerBuilder {
     specs: [CubeFace.Spec],
     config: VoxelOverlayConfig
   ) {
-    // Clear existing voxels and clean up resources
+    // Drop the voxel children of the previous skin
     for child in containerNode.childNodes {
       if let geometry = child.geometry {
         geometry.clearMaterialContents()
@@ -117,423 +100,344 @@ final class VoxelOuterLayerBuilder {
       }
       child.removeFromParentNode()
     }
-    
-    clearMaterialCache()
 
-    populateVoxelOverlay(
-      in: containerNode,
-      from: skinImage,
-      specs: specs,
-      config: config
-    )
+    populate(containerNode, from: skinImage, specs: specs, config: config)
   }
 
-  /// Core implementation that fills a container node with voxel children
-  private func populateVoxelOverlay(
-    in containerNode: SCNNode,
+  private func populate(
+    _ containerNode: SCNNode,
     from skinImage: NSImage,
     specs: [CubeFace.Spec],
     config: VoxelOverlayConfig
   ) {
-    // Calculate size difference (baseSize is now required, no default needed)
+    guard let mesh = makeVoxelMesh(from: skinImage, specs: specs, config: config) else {
+      return
+    }
+    if let opaqueGeometry = mesh.makeOpaqueGeometry() {
+      let opaqueNode = SCNNode(geometry: opaqueGeometry)
+      opaqueNode.name = "OpaqueVoxels"
+      containerNode.addChildNode(opaqueNode)
+    }
+
+    // Semi-transparent voxels: one node per merged segment, materials shared per color
+    var materials: [UInt32: SCNMaterial] = [:]
+    for box in mesh.translucentBoxes {
+      let rgbKey = UInt32(box.rgba.x) << 24 | UInt32(box.rgba.y) << 16 | UInt32(box.rgba.z) << 8
+      let material = materials[rgbKey] ?? {
+        let m = VoxelMesh.makeMaterial(color: NSColor(
+          red: CGFloat(box.rgba.x) / 255,
+          green: CGFloat(box.rgba.y) / 255,
+          blue: CGFloat(box.rgba.z) / 255,
+          alpha: CGFloat(box.rgba.w) / 255
+        ))
+        materials[rgbKey] = m
+        return m
+      }()
+      let geometry = SCNBox(
+        width: CGFloat(box.size.x),
+        height: CGFloat(box.size.y),
+        length: CGFloat(box.size.z),
+        chamferRadius: 0
+      )
+      geometry.materials = [material]
+      let node = SCNNode(geometry: geometry)
+      node.position = SCNVector3(CGFloat(box.center.x), CGFloat(box.center.y), CGFloat(box.center.z))
+      containerNode.addChildNode(node)
+    }
+  }
+
+  // MARK: - Geometry construction
+
+  private func makeVoxelMesh(
+    from skinImage: NSImage,
+    specs: [CubeFace.Spec],
+    config: VoxelOverlayConfig
+  ) -> VoxelMesh? {
+    guard let skinCGImage = skinImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return nil
+    }
+    let skinBounds = CGRect(x: 0, y: 0, width: skinCGImage.width, height: skinCGImage.height)
+
     let diffX = CGFloat(config.boxSize.x) - CGFloat(config.baseSize.x)
     let diffY = CGFloat(config.boxSize.y) - CGFloat(config.baseSize.y)
     let diffZ = CGFloat(config.boxSize.z) - CGFloat(config.baseSize.z)
-    
+
     // Per-face size differences: [front, right, back, left, top, bottom]
     let faceSizeDifferences: [CGFloat] = [diffZ, diffX, diffZ, diffX, diffY, diffY]
-    
-    // Calculate per-face thickness
     let faceThicknesses: [CGFloat] = if let customThickness = config.voxelThickness {
       Array(repeating: customThickness, count: 6)
     } else {
       faceSizeDifferences
     }
-    
-    // Pre-calculate half thickness values
-    let halfThicknesses = faceThicknesses.map { $0 / 2.0 }
-    
-    // Shared CGContext configuration
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
 
-    // Iterate over each face
-    for (faceIndex, spec) in specs.enumerated() {
-      // Crop directly without cache (avoid material confusion)
-      // During skin rendering, each region is typically cropped only once, cache benefit is limited
-      // Also NSImage instances may be reused to load different content, cache could cause incorrect results
-      guard case .success(let faceImage) = TextureProcessor.crop(skinImage, rect: spec.rect),
-            let cgImage = faceImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    let voxelSize = config.voxelSize
+    let halfWidth = CGFloat(config.boxSize.x) / 2.0
+    let halfHeight = CGFloat(config.boxSize.y) / 2.0
+    let halfLength = CGFloat(config.boxSize.z) / 2.0
+
+    var mesh = VoxelMesh()
+
+    // One reusable RGBA buffer, large enough for the biggest face
+    let maxPixels = specs.map { Int($0.rect.width) * Int($0.rect.height) }.max() ?? 0
+    var pixels = [UInt8](repeating: 0, count: maxPixels * 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    for (faceIndex, spec) in specs.enumerated() where faceIndex < 6 {
+      let width = Int(spec.rect.width)
+      let height = Int(spec.rect.height)
+      guard width > 0, height > 0,
+            skinBounds.contains(spec.rect),
+            let faceImage = skinCGImage.cropping(to: spec.rect)
       else {
         continue
       }
 
-      let width = Int(spec.rect.width)
-      let height = Int(spec.rect.height)
-
-      // Optimization: Use CGImage pixel data directly (if format matches)
-      // If format doesn't match, use CGContext to convert
-      let data: UnsafePointer<UInt8>
-      let bytesPerRow: Int
-
-      // Use CGContext to read pixel data
-      guard let context = CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo
-      ) else {
-        continue
+      let bytesPerRow = width * 4
+      let decoded: Bool = pixels.withUnsafeMutableBytes { buffer in
+        guard let context = CGContext(
+          data: buffer.baseAddress,
+          width: width,
+          height: height,
+          bitsPerComponent: 8,
+          bytesPerRow: bytesPerRow,
+          space: colorSpace,
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+          return false
+        }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.interpolationQuality = .none
+        context.draw(faceImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
       }
-      
-      context.interpolationQuality = .none
-      context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-      
-      guard let pixelData = context.data else { continue }
-      // Convert UnsafeMutablePointer to UnsafePointer (since we only read data)
-      let mutablePointer = pixelData.assumingMemoryBound(to: UInt8.self)
-      data = UnsafePointer(mutablePointer)
-      bytesPerRow = width * 4
+      guard decoded else { continue }
 
-      // Pre-calculate parameters for this face
       let faceSizeDifference = faceSizeDifferences[faceIndex]
       let thickness = faceThicknesses[faceIndex]
-      let halfThickness = halfThicknesses[faceIndex]
-      
-      // Pre-calculate constants needed for position calculation
-      let halfWidth = CGFloat(config.boxSize.x) / 2.0
-      let halfHeight = CGFloat(config.boxSize.y) / 2.0
-      let halfLength = CGFloat(config.boxSize.z) / 2.0
-      let totalSpanX = CGFloat(width) * config.voxelSize
-      let totalSpanY = CGFloat(height) * config.voxelSize
+
+      let totalSpanX = CGFloat(width) * voxelSize
+      let totalSpanY = CGFloat(height) * voxelSize
       let offsetX = (CGFloat(config.boxSize.x) - totalSpanX) / 2.0
       let offsetY = (CGFloat(config.boxSize.y) - totalSpanY) / 2.0
       let offsetZ = (CGFloat(config.boxSize.z) - totalSpanX) / 2.0
       let offsetZH = (CGFloat(config.boxSize.z) - totalSpanY) / 2.0
-      
-      let startX = -halfWidth + offsetX + config.voxelSize / 2.0
-      let startY = halfHeight - offsetY - config.voxelSize / 2.0
-      let startZ = -halfLength + offsetZ + config.voxelSize / 2.0
-      let startZH = -halfLength + offsetZH + config.voxelSize / 2.0
-      
-      // Position offset calculation
-      let halfSizeDifference = faceSizeDifference / 2.0
-      var offset = halfThickness - halfSizeDifference
+
+      let startX = -halfWidth + offsetX + voxelSize / 2.0
+      let startY = halfHeight - offsetY - voxelSize / 2.0
+      let startZ = -halfLength + offsetZ + voxelSize / 2.0
+      let startZH = -halfLength + offsetZH + voxelSize / 2.0
+
+      var offset = thickness / 2.0 - faceSizeDifference / 2.0
       if abs(offset) < 0.001 {
         offset = 0.01
       }
 
-      // Phase 2 optimization: Inline merging - process row by row and merge consecutive same-color pixel segments
-      // Phase 4 optimization: Collect all segments, group by color, batch create nodes
-      var allSegments: [(segment: VoxelSegment, position: SCNVector3, mergedWidth: CGFloat)] = []
-      allSegments.reserveCapacity(height * 10)  // Pre-allocate capacity, assuming average 10 segments per row
-      
       for y in 0..<height {
-        // Process current row, merge consecutive same-color pixel segments
-        let segments = processRowPixels(
-          row: y,
-          width: width,
-          data: data,
-          bytesPerRow: bytesPerRow
-        )
-        
-        // Calculate position info for each segment
-        for segment in segments {
-          let segmentLength = segment.endX - segment.startX
-          let mergedWidth = CGFloat(segmentLength) * config.voxelSize
-          
-          // Calculate segment center position
-          let segmentStart = CGFloat(segment.startX)
-          let segmentEnd = CGFloat(segment.endX)
-          let centerPixelIndex = (segmentStart + segmentEnd - 1.0) / 2.0
-          let centerOffset = centerPixelIndex * config.voxelSize
-          
-          // Calculate merged voxel position (segment geometric center)
-          var voxelPosition: SCNVector3
+        forEachSegment(row: y, width: width, pixels: pixels, bytesPerRow: bytesPerRow) { startPx, endPx, rgba in
+          let mergedWidth = CGFloat(endPx - startPx) * voxelSize
+          let centerOffset = (CGFloat(startPx) + CGFloat(endPx) - 1.0) / 2.0 * voxelSize
+          let rowY = startY - CGFloat(y) * voxelSize
+
+          let center: (CGFloat, CGFloat, CGFloat)
+          let size: (CGFloat, CGFloat, CGFloat)
           switch faceIndex {
           case 0: // front (+Z)
-            let px = startX + centerOffset
-            let py = startY - CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(px, py, halfLength + offset)
-            
-          case 1: // right (+X) - Z坐标反向
-            let pz = halfLength - offsetZ - config.voxelSize / 2.0 - centerOffset
-            let py = startY - CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(halfWidth + offset, py, pz)
-            
-          case 2: // back (-Z) - X坐标反向
-            let px = halfWidth - offsetX - config.voxelSize / 2.0 - centerOffset
-            let py = startY - CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(px, py, -halfLength - offset)
-            
+            center = (startX + centerOffset, rowY, halfLength + offset)
+            size = (mergedWidth, voxelSize, thickness)
+          case 1: // right (+X), Z reversed
+            center = (halfWidth + offset, rowY, halfLength - offsetZ - voxelSize / 2.0 - centerOffset)
+            size = (thickness, voxelSize, mergedWidth)
+          case 2: // back (-Z), X reversed
+            center = (halfWidth - offsetX - voxelSize / 2.0 - centerOffset, rowY, -halfLength - offset)
+            size = (mergedWidth, voxelSize, thickness)
           case 3: // left (-X)
-            let pz = startZ + centerOffset
-            let py = startY - CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(-halfWidth - offset, py, pz)
-            
+            center = (-halfWidth - offset, rowY, startZ + centerOffset)
+            size = (thickness, voxelSize, mergedWidth)
           case 4: // top (+Y)
-            let px = startX + centerOffset
-            let pz = halfLength - offsetZH - config.voxelSize / 2.0 - CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(px, halfHeight + offset, pz)
-            
-          case 5: // bottom (-Y) - X坐标反向
-            let px = halfWidth - offsetX - config.voxelSize / 2.0 - centerOffset
-            let pz = startZH + CGFloat(y) * config.voxelSize
-            voxelPosition = SCNVector3(px, -halfHeight - offset, pz)
-            
-          default:
-            continue
+            center = (
+              startX + centerOffset,
+              halfHeight + offset,
+              halfLength - offsetZH - voxelSize / 2.0 - CGFloat(y) * voxelSize
+            )
+            size = (mergedWidth, thickness, voxelSize)
+          default: // 5: bottom (-Y), X reversed
+            center = (
+              halfWidth - offsetX - voxelSize / 2.0 - centerOffset,
+              -halfHeight - offset,
+              startZH + CGFloat(y) * voxelSize
+            )
+            size = (mergedWidth, thickness, voxelSize)
           }
-          
-          allSegments.append((segment: segment, position: voxelPosition, mergedWidth: mergedWidth))
-        }
-      }
-      
-      // Group segments by color key (Phase 4 optimization: reduce same-material usage)
-      let segmentsByColor = Dictionary(grouping: allSegments) { $0.segment.colorKey }
-      
-      // Batch create nodes for each color group
-      for (_, colorSegments) in segmentsByColor {
-        // Get material (use first segment's RGB values since same-group colors are identical)
-        let firstSegment = colorSegments[0].segment
-        let material = getOrCreateMaterial(
-          r: firstSegment.r,
-          g: firstSegment.g,
-          b: firstSegment.b,
-          a: firstSegment.a
-        )
-        
-        // Create nodes for each segment (use cached material)
-        for (_, position, mergedWidth) in colorSegments {
-          let voxelNode = createMergedVoxelNode(
-            material: material,
-            position: position,
-            faceIndex: faceIndex,
-            voxelSize: config.voxelSize,
-            mergedWidth: mergedWidth,
-            thickness: thickness
+
+          mesh.appendBox(
+            center: SIMD3(Float(center.0), Float(center.1), Float(center.2)),
+            size: SIMD3(Float(size.0), Float(size.1), Float(size.2)),
+            rgba: rgba
           )
-          containerNode.addChildNode(voxelNode)
         }
       }
     }
+
+    return mesh
   }
 
-  /// Phase 3 optimization: Get or create material directly from RGB values (avoid unnecessary NSColor object creation)
-  private func getOrCreateMaterial(r: UInt8, g: UInt8, b: UInt8, a: UInt8) -> SCNMaterial {
-    let rgbKey = rgbToColorKey(r: r, g: g, b: b)
-    
-    if let cachedMaterial = materialCache[rgbKey] {
-      return cachedMaterial
-    }
-    
-    // Only create NSColor object when creating new material
-    let color = NSColor(
-      red: CGFloat(r) / 255.0,
-      green: CGFloat(g) / 255.0,
-      blue: CGFloat(b) / 255.0,
-      alpha: CGFloat(a) / 255.0
-    )
-    
-    let material = SCNMaterial()
-    configureBaseMaterialProperties(material, color: color)
-    materialCache[rgbKey] = material
-    
-    return material
-  }
-  
-  /// 第三阶段优化：直接从RGB值创建颜色键（避免NSColor对象创建）
-  private func rgbToColorKey(r: UInt8, g: UInt8, b: UInt8) -> UInt32 {
-    let r32 = UInt32(r)
-    let g32 = UInt32(g)
-    let b32 = UInt32(b)
-    return (r32 << 24) | (g32 << 16) | (b32 << 8)
-  }
-  
-  private func clearMaterialCache() {
-    for material in materialCache.values {
-      material.diffuse.contents = nil
-    }
-    materialCache.removeAll()
-  }
-
-  // MARK: - Voxel Merging (Stage 2 Optimization)
-  
-  /// 表示一个合并的体素段（同一行内连续相同颜色的像素）
-  /// 第三阶段优化：存储RGB值而不是NSColor对象，延迟颜色对象创建
-  private struct VoxelSegment {
-    let startX: Int
-    let endX: Int      // 不包含，即 [startX, endX)
-    let r: UInt8       // 红色分量 (0-255)
-    let g: UInt8       // 绿色分量 (0-255)
-    let b: UInt8       // 蓝色分量 (0-255)
-    let a: UInt8       // Alpha分量 (0-255)
-    let row: Int
-    let colorKey: UInt32  // 缓存的颜色键，用于快速比较
-  }
-  
-  /// 处理一行的像素，合并连续相同颜色的像素段
-  /// 第三阶段优化：直接使用RGB值比较，避免NSColor对象创建
-  /// - Parameters:
-  ///   - row: 行索引
-  ///   - width: 图像宽度
-  ///   - data: 像素数据指针
-  ///   - bytesPerRow: 每行字节数
-  /// - Returns: 合并后的体素段数组
-  private func processRowPixels(
+  /// Walk one row of RGBA pixels, merging consecutive same-color, non-transparent pixels.
+  /// Calls `body(startX, endX /* exclusive */, rgba)` for every merged run.
+  private func forEachSegment(
     row: Int,
     width: Int,
-    data: UnsafePointer<UInt8>,
-    bytesPerRow: Int
-  ) -> [VoxelSegment] {
-    var segments: [VoxelSegment] = []
-    var segmentStart: Int? = nil
-    var currentColorKey: UInt32? = nil
-    var currentR: UInt8? = nil
-    var currentG: UInt8? = nil
-    var currentB: UInt8? = nil
-    var currentA: UInt8? = nil
-    
+    pixels: [UInt8],
+    bytesPerRow: Int,
+    _ body: (Int, Int, SIMD4<UInt8>) -> Void
+  ) {
     let rowOffset = row * bytesPerRow
-    
+    var segmentStart = -1
+    var current = SIMD4<UInt8>(repeating: 0)
+
     for x in 0..<width {
-      let pixelIndex = rowOffset + x * 4
-      let alpha = data[pixelIndex + 3]
-      
-      // 跳过透明像素
+      let i = rowOffset + x * 4
+      let alpha = pixels[i + 3]
       if alpha == 0 {
-        // 如果之前有正在进行的段，结束它
-        if let start = segmentStart,
-           let r = currentR, let g = currentG, let b = currentB, let a = currentA,
-           let key = currentColorKey {
-          segments.append(VoxelSegment(
-            startX: start,
-            endX: x,
-            r: r,
-            g: g,
-            b: b,
-            a: a,
-            row: row,
-            colorKey: key
-          ))
-          segmentStart = nil
-          currentColorKey = nil
-          currentR = nil
-          currentG = nil
-          currentB = nil
-          currentA = nil
+        if segmentStart >= 0 {
+          body(segmentStart, x, current)
+          segmentStart = -1
         }
         continue
       }
-      
-      // 读取像素颜色（直接读取RGB值，不创建NSColor对象）
-      let r = data[pixelIndex]
-      let g = data[pixelIndex + 1]
-      let b = data[pixelIndex + 2]
-      
-      // 第三阶段优化：直接使用RGB值计算颜色键，避免NSColor对象创建
-      let colorKey = rgbToColorKey(r: r, g: g, b: b)
-      
-      // 检查颜色是否与前一个像素相同
-      if let currentKey = currentColorKey, currentKey == colorKey {
-        // 颜色相同，继续当前段
+      let rgba = SIMD4<UInt8>(pixels[i], pixels[i + 1], pixels[i + 2], alpha)
+      // Same RGB as the running segment: extend it (alpha of the first pixel wins, as before)
+      if segmentStart >= 0,
+         rgba.x == current.x, rgba.y == current.y, rgba.z == current.z {
         continue
-      } else {
-        // 颜色不同或开始新段
-        // 如果之前有段，先结束它
-        if let start = segmentStart,
-           let prevR = currentR, let prevG = currentG, let prevB = currentB, let prevA = currentA,
-           let prevKey = currentColorKey {
-          segments.append(VoxelSegment(
-            startX: start,
-            endX: x,
-            r: prevR,
-            g: prevG,
-            b: prevB,
-            a: prevA,
-            row: row,
-            colorKey: prevKey
-          ))
-        }
-        // 开始新段
-        segmentStart = x
-        currentColorKey = colorKey
-        currentR = r
-        currentG = g
-        currentB = b
-        currentA = alpha
       }
+      if segmentStart >= 0 {
+        body(segmentStart, x, current)
+      }
+      segmentStart = x
+      current = rgba
     }
-    
-    // 处理行的最后一个段
-    if let start = segmentStart,
-       let r = currentR, let g = currentG, let b = currentB, let a = currentA,
-       let key = currentColorKey {
-      segments.append(VoxelSegment(
-        startX: start,
-        endX: width,
-        r: r,
-        g: g,
-        b: b,
-        a: a,
-        row: row,
-        colorKey: key
-      ))
+    if segmentStart >= 0 {
+      body(segmentStart, width, current)
     }
-    
-    return segments
+  }
+}
+
+// MARK: - Mesh accumulator
+
+/// Accumulates axis-aligned boxes into flat vertex/normal/color/index buffers.
+private struct VoxelMesh {
+  private var positions: [Float] = []
+  private var normals: [Float] = []
+  private var colors: [Float] = []
+  private var indices: [UInt32] = []
+  private var vertexCount: UInt32 = 0
+  /// Semi-transparent voxels, built as separate nodes by the caller
+  private(set) var translucentBoxes: [(center: SIMD3<Float>, size: SIMD3<Float>, rgba: SIMD4<UInt8>)] = []
+
+  /// (normal, u, v) per box face, with u × v == normal so corners are counter-clockwise.
+  private static let faces: [(n: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>)] = [
+    (SIMD3(1, 0, 0), SIMD3(0, 0, -1), SIMD3(0, 1, 0)),
+    (SIMD3(-1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, 1, 0)),
+    (SIMD3(0, 1, 0), SIMD3(1, 0, 0), SIMD3(0, 0, -1)),
+    (SIMD3(0, -1, 0), SIMD3(1, 0, 0), SIMD3(0, 0, 1)),
+    (SIMD3(0, 0, 1), SIMD3(1, 0, 0), SIMD3(0, 1, 0)),
+    (SIMD3(0, 0, -1), SIMD3(-1, 0, 0), SIMD3(0, 1, 0)),
+  ]
+
+  /// sRGB 8-bit component → linear float lookup table
+  private static let linear: [Float] = (0...255).map { value in
+    let c = Float(value) / 255
+    return c <= 0.04045 ? c / 12.92 : powf((c + 0.055) / 1.055, 2.4)
   }
 
-  // MARK: - Voxel Helpers
+  mutating func appendBox(center: SIMD3<Float>, size: SIMD3<Float>, rgba: SIMD4<UInt8>) {
+    guard rgba.w == 255 else {
+      translucentBoxes.append((center, size, rgba))
+      return
+    }
 
-  private func configureBaseMaterialProperties(_ material: SCNMaterial, color: NSColor) {
+    let half = size / 2
+    // SceneKit renders in linear space and treats vertex colors as linear, while an sRGB
+    // NSColor on a material gets converted for us — so convert here to match exactly.
+    let color = SIMD4<Float>(Self.linear[Int(rgba.x)], Self.linear[Int(rgba.y)], Self.linear[Int(rgba.z)], 1)
+
+    for face in Self.faces {
+      let faceCenter = center + face.n * half
+      let du = face.u * simd_dot(simd_abs(face.u), half)
+      let dv = face.v * simd_dot(simd_abs(face.v), half)
+
+      let base = vertexCount
+      for corner in [faceCenter - du - dv, faceCenter + du - dv, faceCenter + du + dv, faceCenter - du + dv] {
+        positions.append(contentsOf: [corner.x, corner.y, corner.z])
+        normals.append(contentsOf: [face.n.x, face.n.y, face.n.z])
+        colors.append(contentsOf: [color.x, color.y, color.z, color.w])
+      }
+      vertexCount += 4
+      indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+    }
+  }
+
+  /// One geometry holding every opaque voxel, colored per vertex
+  func makeOpaqueGeometry() -> SCNGeometry? {
+    guard vertexCount > 0 else { return nil }
+    let count = Int(vertexCount)
+
+    let sources = [
+      Self.source(positions, semantic: .vertex, components: 3, count: count),
+      Self.source(normals, semantic: .normal, components: 3, count: count),
+      Self.source(colors, semantic: .color, components: 4, count: count),
+    ]
+    let element = Self.element(indices, short: vertexCount <= UInt32(UInt16.max) + 1)
+
+    let geometry = SCNGeometry(sources: sources, elements: [element])
+    geometry.materials = [Self.makeMaterial(color: .white)]
+    return geometry
+  }
+
+  private static func source(
+    _ values: [Float],
+    semantic: SCNGeometrySource.Semantic,
+    components: Int,
+    count: Int
+  ) -> SCNGeometrySource {
+    let stride = components * MemoryLayout<Float>.size
+    let data = values.withUnsafeBufferPointer { Data(buffer: $0) }
+    return SCNGeometrySource(
+      data: data,
+      semantic: semantic,
+      vectorCount: count,
+      usesFloatComponents: true,
+      componentsPerVector: components,
+      bytesPerComponent: MemoryLayout<Float>.size,
+      dataOffset: 0,
+      dataStride: stride
+    )
+  }
+
+  private static func element(_ indices: [UInt32], short: Bool) -> SCNGeometryElement {
+    let data: Data
+    let bytesPerIndex: Int
+    if short {
+      let shortIndices = indices.map { UInt16(truncatingIfNeeded: $0) }
+      data = shortIndices.withUnsafeBufferPointer { Data(buffer: $0) }
+      bytesPerIndex = MemoryLayout<UInt16>.size
+    } else {
+      data = indices.withUnsafeBufferPointer { Data(buffer: $0) }
+      bytesPerIndex = MemoryLayout<UInt32>.size
+    }
+    return SCNGeometryElement(
+      data: data,
+      primitiveType: .triangles,
+      primitiveCount: indices.count / 3,
+      bytesPerIndex: bytesPerIndex
+    )
+  }
+
+  static func makeMaterial(color: NSColor) -> SCNMaterial {
+    let material = SCNMaterial()
     material.diffuse.contents = color
-    material.diffuse.magnificationFilter = .nearest
-    material.diffuse.minificationFilter = .nearest
     material.isDoubleSided = true
     material.lightingModel = .lambert
-  }
-
-  /// 创建合并的体素节点（支持可变宽度，用于第二阶段优化）
-  /// 第四阶段优化：接受预创建的材质，避免重复创建
-  /// - Parameters:
-  ///   - material: 预创建的材质
-  ///   - position: 体素位置（中心点）
-  ///   - faceIndex: 面索引
-  ///   - voxelSize: 基础体素大小
-  ///   - mergedWidth: 合并后的宽度（可以是多个像素的宽度）
-  ///   - thickness: 体素厚度
-  /// - Returns: 合并后的体素节点
-  private func createMergedVoxelNode(
-    material: SCNMaterial,
-    position: SCNVector3,
-    faceIndex: Int,
-    voxelSize: CGFloat,
-    mergedWidth: CGFloat,
-    thickness: CGFloat
-  ) -> SCNNode {
-    let (width, height, length): (CGFloat, CGFloat, CGFloat)
-    
-    switch faceIndex {
-    case 0, 2: // front/back - Z方向薄，宽度可变
-      (width, height, length) = (mergedWidth, voxelSize, thickness)
-    case 1, 3: // right/left - X方向薄，长度可变
-      (width, height, length) = (thickness, voxelSize, mergedWidth)
-    case 4, 5: // top/bottom - Y方向薄，宽度可变
-      (width, height, length) = (mergedWidth, thickness, voxelSize)
-    default:
-      (width, height, length) = (mergedWidth, voxelSize, thickness)
-    }
-    
-    let voxelGeometry = SCNBox(width: width, height: height, length: length, chamferRadius: 0)
-    // 第四阶段优化：使用预创建的材质，避免重复创建
-    voxelGeometry.materials = [material]
-
-    let node = SCNNode(geometry: voxelGeometry)
-    node.position = position
-    return node
+    return material
   }
 }

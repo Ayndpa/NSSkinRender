@@ -240,6 +240,9 @@ public class SceneKitCharacterViewController: NSViewController {
     
     // Clear character nodes reference
     characterNodes = nil
+
+    // Release reusable face textures
+    materialFactory.releaseTextures()
     
     // Clear SceneKit view resources to release GPU memory
     scnView?.scene = nil

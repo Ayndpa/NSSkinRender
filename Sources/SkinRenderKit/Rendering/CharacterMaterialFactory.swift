@@ -5,6 +5,7 @@
 //  Factory for creating SceneKit materials from Minecraft skin textures
 //
 
+import Metal
 import SceneKit
 
 /// Factory responsible for creating SCNMaterial arrays for character body parts
@@ -37,6 +38,22 @@ public final class CharacterMaterialFactory {
   /// Internal access, allows CharacterNodeBuilder to share the same cache instance
   internal let textureCache: TextureCache
   
+  /// Metal device used to back face textures with reusable `MTLTexture`s.
+  ///
+  /// When set (the view controller passes its `SCNView.device`), every face texture lives in
+  /// one long-lived `MTLTexture` per face slot whose pixels are overwritten in place when the
+  /// skin changes. Handing SceneKit a brand-new image object per face on every skin change
+  /// makes it allocate new GPU textures without freeing the previous ones for as long as the
+  /// renderer lives (~0.8 MB per skin switch). When `nil`, `CGImage`s are used as before.
+  public var textureDevice: MTLDevice? {
+    didSet {
+      if textureDevice !== oldValue { faceTextures.removeAll() }
+    }
+  }
+
+  /// Reusable face textures keyed by slot (layer + face index)
+  private var faceTextures: [String: MTLTexture] = [:]
+
   /// Pre-created Phong lighting configuration (avoids recreating NSColor objects)
   private let basePhongAmbient = NSColor.white.withAlphaComponent(0.15)
   private let basePhongSpecular = NSColor.white.withAlphaComponent(0.2)
@@ -155,7 +172,7 @@ public final class CharacterMaterialFactory {
     var materials: [SCNMaterial] = []
     materials.reserveCapacity(6)  // Pre-allocate capacity
 
-    for spec in CubeFace.cape {
+    for (index, spec) in CubeFace.cape.enumerated() {
       let material = SCNMaterial()
 
       // Optimization: Use texture cache to get crop results and transparency info
@@ -175,7 +192,7 @@ public final class CharacterMaterialFactory {
           finalImage = croppedImage
         }
 
-        configureBaseMaterialProperties(material, image: finalImage)
+        configureBaseMaterialProperties(material, image: finalImage, slot: "cape#\(index)")
         configureTransparency(material, transparency: 1.0, isDoubleSided: true)
         // Optimization: Use pre-created NSColor objects
         configurePhongLighting(
@@ -283,7 +300,7 @@ public final class CharacterMaterialFactory {
         hasTransparency = transparency
       }
 
-      configureBaseMaterialProperties(material, image: finalImage)
+      configureBaseMaterialProperties(material, image: finalImage, slot: "\(layerName)#\(index)")
 
       // Set transparency for outer layers
       if isOuter {
@@ -321,7 +338,7 @@ public final class CharacterMaterialFactory {
 
     switch TextureProcessor.crop(elytraImage, rect: spec.rect) {
     case .success(let croppedImage):
-      configureBaseMaterialProperties(material, image: croppedImage)
+      configureBaseMaterialProperties(material, image: croppedImage, slot: isLeft ? "elytra_left" : "elytra_right")
       configureTransparency(material, transparency: 1.0, isDoubleSided: true)
       // Optimization: Use pre-created NSColor objects
       configurePhongLighting(
@@ -345,12 +362,96 @@ public final class CharacterMaterialFactory {
   /// - Parameters:
   ///   - material: The material to configure
   ///   - image: The texture image to apply
-  private func configureBaseMaterialProperties(_ material: SCNMaterial, image: NSImage) {
-    material.diffuse.contents = image
+  private func configureBaseMaterialProperties(_ material: SCNMaterial, image: NSImage, slot: String) {
+    material.diffuse.contents = textureContents(for: image, slot: slot)
     material.diffuse.magnificationFilter = .nearest
     material.diffuse.minificationFilter = .nearest
     material.diffuse.wrapS = .clamp
     material.diffuse.wrapT = .clamp
+  }
+
+  /// Contents for a face texture: a reused `MTLTexture` when a device is available,
+  /// otherwise the image's backing `CGImage`.
+  private func textureContents(for image: NSImage, slot: String) -> Any {
+    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return image
+    }
+    // Prefer the backing CGImage over NSImage: SceneKit uploads it as-is, whereas an NSImage
+    // may be re-rasterized at screen scale and keeps extra cached representations alive.
+    guard let device = textureDevice,
+          let texture = updatedTexture(slot: slot, with: cgImage, device: device)
+    else {
+      return cgImage
+    }
+    return texture
+  }
+
+  /// Write `image` into the slot's texture, (re)creating it only when the size changes.
+  private func updatedTexture(slot: String, with image: CGImage, device: MTLDevice) -> MTLTexture? {
+    let width = image.width
+    let height = image.height
+    guard width > 0, height > 0,
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    else {
+      return nil
+    }
+
+    // Decode to premultiplied RGBA8 in sRGB, the same encoding SceneKit uses for images
+    let bytesPerRow = width * 4
+    var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+    let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+      guard let context = CGContext(
+        data: buffer.baseAddress,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ) else {
+        return false
+      }
+      context.interpolationQuality = .none
+      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return true
+    }
+    guard drawn else { return nil }
+
+    var texture = faceTextures[slot]
+    if let existing = texture, existing.width != width || existing.height != height {
+      texture = nil
+    }
+    if texture == nil {
+      let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .rgba8Unorm_srgb,
+        width: width,
+        height: height,
+        mipmapped: false
+      )
+      descriptor.usage = .shaderRead
+      descriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
+      guard let created = device.makeTexture(descriptor: descriptor) else { return nil }
+      created.label = "SkinRenderKit.\(slot)"
+      faceTextures[slot] = created
+      texture = created
+    }
+    guard let texture else { return nil }
+
+    // The SCNView may be drawing on its render thread; don't rewrite texels mid-frame
+    SCNTransaction.lock()
+    texture.replace(
+      region: MTLRegionMake2D(0, 0, width, height),
+      mipmapLevel: 0,
+      withBytes: pixels,
+      bytesPerRow: bytesPerRow
+    )
+    SCNTransaction.unlock()
+    return texture
+  }
+
+  /// Drop all reusable face textures (e.g. when the view goes away)
+  public func releaseTextures() {
+    faceTextures.removeAll()
   }
 
   /// Configure Phong lighting model with specular highlights
