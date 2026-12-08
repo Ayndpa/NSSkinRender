@@ -10,7 +10,7 @@ extension SceneKitCharacterViewController {
   @objc func handleRightClick(_ gestureRecognizer: NSClickGestureRecognizer) {
     let location = gestureRecognizer.location(in: view)
     if isPointOverUIButton(location) { return }
-    toggleWalkingAnimationAction()
+    toggleIdleAnimationAction()
   }
 
   @objc func toggleOuterLayers() {
@@ -40,10 +40,10 @@ extension SceneKitCharacterViewController {
     rebuildCharacter()
   }
 
-  @objc func toggleWalkingAnimationAction() {
-    animationController.toggleWalkingAnimation()
+  @objc func toggleIdleAnimationAction() {
+    animationController.toggleIdleAnimation()
     refreshAnimations()
-    walkingAnimationButton.title = animationController.walkingEnabled ? "Stop Walking" : "Start Walking"
+    idleAnimationButton.title = animationController.idleEnabled ? "Stop Idle" : "Start Idle"
   }
 
   private func isPointOverUIButton(_ point: CGPoint) -> Bool {
@@ -52,6 +52,6 @@ extension SceneKitCharacterViewController {
   }
 
   var allDebugButtons: [NSButton] {
-    [toggleButton, modelTypeButton, capeToggleButton, capeAnimationButton, walkingAnimationButton]
+    [toggleButton, modelTypeButton, capeToggleButton, capeAnimationButton, idleAnimationButton]
   }
 }

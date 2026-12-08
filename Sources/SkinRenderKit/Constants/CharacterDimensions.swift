@@ -111,23 +111,11 @@ public enum CharacterDimensions {
 
   /// Animation configuration constants
   public enum Animation {
-    /// Arm swing amplitude during walking (45°)
-    public static let armSwingAmplitude: CGFloat = .pi / 4
-
-    /// Leg swing amplitude during walking (36°)
-    public static let legSwingAmplitude: CGFloat = .pi / 5
-
-    /// Walking cycle duration (seconds)
-    public static let walkingCycleDuration: TimeInterval = 0.8
-
-    /// Head bob distance during walking
-    public static let headBobDistance: CGFloat = 0.3
+    /// Idle loop duration (seconds)
+    public static let idleCycleDuration: TimeInterval = 4
 
     /// Cape sway base amplitude (~7.5°)
     public static let capeSwayAmplitude: Float = .pi / 24
-
-    /// Cape sway multiplier when walking
-    public static let capeSwayWalkingMultiplier: Float = 1.9
 
     /// Cape side sway angle
     public static let capeSideSwayAngle: Float = .pi / 40
