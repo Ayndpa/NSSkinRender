@@ -162,7 +162,7 @@ final class CharacterLayerView: NSView {
     buildLayers()
     applyStateChange(from: self.state, to: state, now: CACurrentMediaTime(), animated: false)
     self.state = state
-    rebake()
+    rebake(synchronous: true)
   }
 
   /// Switch animations on/off, keeping running loops in phase
@@ -333,7 +333,10 @@ final class CharacterLayerView: NSView {
   }
 
   /// Recompute lighting (and shadows when the poses changed)
-  private func rebake() {
+  /// - Parameter synchronous: bake missing shadows before returning. Used for a newly shown
+  ///   character, so its first frame already has shadows instead of darkening a few frames later
+  ///   (the whole bake takes ~10-60 ms in release builds).
+  private func rebake(synchronous: Bool = false) {
     guard let baker else { return }
     baker.tilt = SkinPose.rotation(euler: characterTilt)
     bakeGeneration += 1
@@ -344,43 +347,43 @@ final class CharacterLayerView: NSView {
     let eye = self.eye
     let cache = occlusionCache
     let shadows = shadowsEnabled && baker.shadowStrength > 0
-
-    // Immediate result without new shadows, so the character never shows up unlit
     let needsShadowWork = shadows && plans.contains { cache[$0.signature] == nil }
-    if needsShadowWork {
-      apply(plans: plans, appearances: plans.enumerated().map { i, plan in
-        SkinLayerBake.appearances(plan: plan, planIndex: i, baker: baker, occlusion: cache[plan.signature], eye: eye)
-      })
-    }
 
-    let work = { [weak self] in
+    /// Lighting of every plan, baking the shadows that aren't cached yet
+    let bake = { () -> (occlusions: [String: SkinOcclusion], appearances: [[Int: SkinFaceAppearance]]) in
       var occlusions: [String: SkinOcclusion] = [:]
       let appearances = plans.enumerated().map { i, plan -> [Int: SkinFaceAppearance] in
-        var occlusion = cache[plan.signature]
+        var occlusion = shadows ? cache[plan.signature] : nil
         if occlusion == nil, shadows {
           occlusion = SkinLayerBake.occlusion(plan: plan, baker: baker)
           occlusions[plan.signature] = occlusion
         }
         return SkinLayerBake.appearances(plan: plan, planIndex: i, baker: baker, occlusion: occlusion, eye: eye)
       }
+      return (occlusions, appearances)
+    }
+
+    guard needsShadowWork, !synchronous else {
+      isBaking = false
+      let result = bake()
+      occlusionCache.merge(result.occlusions) { new, _ in new }
+      apply(plans: plans, appearances: result.appearances)
+      return
+    }
+
+    // New poses of a character already on screen: show their lighting right away, shadows follow
+    apply(plans: plans, appearances: plans.enumerated().map { i, plan in
+      SkinLayerBake.appearances(plan: plan, planIndex: i, baker: baker, occlusion: cache[plan.signature], eye: eye)
+    })
+    isBaking = true
+    bakeQueue.async { [weak self] in
+      let result = bake()
       DispatchQueue.main.async {
         guard let self, generation == self.bakeGeneration else { return }
         self.isBaking = false
-        self.occlusionCache.merge(occlusions) { new, _ in new }
-        self.apply(plans: plans, appearances: appearances)
+        self.occlusionCache.merge(result.occlusions) { new, _ in new }
+        self.apply(plans: plans, appearances: result.appearances)
       }
-    }
-    if needsShadowWork {
-      isBaking = true
-      bakeQueue.async(execute: work)
-    } else {
-      // Lighting only: cheap enough to do right away
-      var appearances: [[Int: SkinFaceAppearance]] = []
-      for (i, plan) in plans.enumerated() {
-        appearances.append(SkinLayerBake.appearances(plan: plan, planIndex: i, baker: baker,
-                                                     occlusion: shadows ? cache[plan.signature] : nil, eye: eye))
-      }
-      apply(plans: plans, appearances: appearances)
     }
   }
 
