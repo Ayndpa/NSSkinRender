@@ -569,3 +569,91 @@ enum SkinLayerModelBuilder {
     )
   }
 }
+
+// MARK: - Seams
+
+extension SkinLayerModel {
+
+  /// Edges of a face, in layer terms (layer +x = u, +y = v)
+  struct ClosedEdges: OptionSet {
+    let rawValue: UInt8
+    static let minU = ClosedEdges(rawValue: 1)
+    static let maxU = ClosedEdges(rawValue: 2)
+    static let minV = ClosedEdges(rawValue: 4)
+    static let maxV = ClosedEdges(rawValue: 8)
+  }
+
+  /// Per face: edges along which the surface carries on into other faces of the same bone,
+  /// either flat (the next voxel) or folding up into a wall. Such an edge is never a silhouette,
+  /// and anti-aliasing it leaves a see-through seam: both neighbours only half cover the pixels
+  /// along the shared edge, so a grid of thin dark lines shows up between the voxels.
+  func closedEdges() -> [ClosedEdges] {
+    struct Edge {
+      let face: Int
+      let side: ClosedEdges
+      let start: SIMD3<Float>
+      let direction: SIMD3<Float>
+      let length: Float
+      /// In-plane unit vector pointing away from the face across this edge
+      let outward: SIMD3<Float>
+    }
+    struct Line: Hashable { let bone: SkinBone; let axis: Int; let a: Int32; let b: Int32 }
+    let tolerance: Float = 0.002
+
+    func isSolid(_ face: SkinFace) -> Bool {
+      !face.doubleSided && (face.texture.map(\.isOpaque) ?? (face.color.w >= 0.999))
+    }
+    /// Axis-aligned edges only: voxels and boxes are axis-aligned in their bone's space
+    func line(_ edge: Edge, bone: SkinBone) -> Line? {
+      let axis = SkinLayerModelBuilder.dominantAxis(edge.direction)
+      guard abs(edge.direction[axis]) > 0.999 else { return nil }
+      let others = [0, 1, 2].filter { $0 != axis }
+      return Line(bone: bone, axis: axis,
+                  a: Int32((edge.start[others[0]] * 1000).rounded()),
+                  b: Int32((edge.start[others[1]] * 1000).rounded()))
+    }
+
+    var edges: [Edge] = []
+    for (index, face) in faces.enumerated() where isSolid(face) {
+      let lu = simd_length(face.u), lv = simd_length(face.v)
+      guard lu > tolerance, lv > tolerance else { continue }
+      let du = face.u / lu, dv = face.v / lv
+      edges.append(Edge(face: index, side: .minU, start: face.origin, direction: dv, length: lv, outward: -du))
+      edges.append(Edge(face: index, side: .maxU, start: face.origin + face.u, direction: dv, length: lv, outward: du))
+      edges.append(Edge(face: index, side: .minV, start: face.origin, direction: du, length: lu, outward: -dv))
+      edges.append(Edge(face: index, side: .maxV, start: face.origin + face.v, direction: du, length: lu, outward: dv))
+    }
+
+    var lines: [Line: [Int]] = [:]
+    for (i, edge) in edges.enumerated() {
+      if let key = line(edge, bone: faces[edge.face].bone) { lines[key, default: []].append(i) }
+    }
+
+    var result = [ClosedEdges](repeating: [], count: faces.count)
+    for edge in edges {
+      let face = faces[edge.face]
+      guard let key = line(edge, bone: face.bone), let others = lines[key] else { continue }
+      var spans: [(Float, Float)] = []
+      for j in others {
+        let other = edges[j]
+        guard other.face != edge.face else { continue }
+        let neighbor = faces[other.face]
+        // The next face of a flat surface, or a wall rising from this edge toward the outside
+        let flat = simd_dot(neighbor.normal, face.normal) > 0.99 && simd_dot(other.outward, edge.outward) < -0.99
+        let wall = simd_dot(neighbor.normal, edge.outward) < -0.99 && simd_dot(other.outward, face.normal) < -0.99
+        guard flat || wall else { continue }
+        let a = simd_dot(other.start - edge.start, edge.direction)
+        let b = a + other.length * simd_dot(other.direction, edge.direction)
+        let lo = max(0, min(a, b)), hi = min(edge.length, max(a, b))
+        if hi - lo > tolerance { spans.append((lo, hi)) }
+      }
+      // Closed only when the neighbours cover the whole edge
+      var reached: Float = 0
+      for span in spans.sorted(by: { $0.0 < $1.0 }) where span.0 <= reached + tolerance {
+        reached = max(reached, span.1)
+      }
+      if reached >= edge.length - tolerance { result[edge.face].insert(edge.side) }
+    }
+    return result
+  }
+}
