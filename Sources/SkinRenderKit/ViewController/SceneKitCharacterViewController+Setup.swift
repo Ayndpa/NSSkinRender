@@ -141,15 +141,6 @@ extension SceneKitCharacterViewController {
     allDebugButtons.forEach { view.addSubview($0) }
   }
 
-  func setupGestureRecognizers() {
-    let rightClickGesture = NSClickGestureRecognizer(
-      target: self,
-      action: #selector(handleRightClick(_:))
-    )
-    rightClickGesture.buttonMask = 0x2
-    layerView.addGestureRecognizer(rightClickGesture)
-  }
-
   /// Recursively enable shadow casting for a node and all its children
   func enableShadowCasting(for node: SCNNode) {
     // If node has geometry, enable shadow casting

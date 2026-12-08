@@ -151,7 +151,6 @@ public class SceneKitCharacterViewController: NSViewController {
     setupLighting()
     rebuildCharacter()
     setupUI()
-    setupGestureRecognizers()
   }
   
   public override func viewWillDisappear() {

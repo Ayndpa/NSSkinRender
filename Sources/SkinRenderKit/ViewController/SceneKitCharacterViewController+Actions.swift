@@ -7,12 +7,6 @@ import SceneKit
 
 extension SceneKitCharacterViewController {
 
-  @objc func handleRightClick(_ gestureRecognizer: NSClickGestureRecognizer) {
-    let location = gestureRecognizer.location(in: view)
-    if isPointOverUIButton(location) { return }
-    toggleIdleAnimationAction()
-  }
-
   @objc func toggleOuterLayers() {
     showOuterLayers.toggle()
     characterNodes?.setOuterLayersHidden(!showOuterLayers)
@@ -44,11 +38,6 @@ extension SceneKitCharacterViewController {
     animationController.toggleIdleAnimation()
     refreshAnimations()
     idleAnimationButton.title = animationController.idleEnabled ? "Stop Idle" : "Start Idle"
-  }
-
-  private func isPointOverUIButton(_ point: CGPoint) -> Bool {
-    guard debugMode else { return false }
-    return allDebugButtons.contains { $0.frame.contains(point) }
   }
 
   var allDebugButtons: [NSButton] {
