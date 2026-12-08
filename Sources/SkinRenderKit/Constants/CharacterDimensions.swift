@@ -111,9 +111,6 @@ public enum CharacterDimensions {
 
   /// Animation configuration constants
   public enum Animation {
-    /// Default rotation duration (seconds)
-    public static let defaultRotationDuration: TimeInterval = 15.0
-
     /// Arm swing amplitude during walking (45°)
     public static let armSwingAmplitude: CGFloat = .pi / 4
 

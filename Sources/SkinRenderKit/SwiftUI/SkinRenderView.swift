@@ -41,7 +41,6 @@ public struct SkinRenderView: View {
   }
 
   let playerModel: PlayerModel
-  let rotationDuration: TimeInterval
   let backgroundColor: NSColor
 
   public let onSkinDropped: ((NSImage) -> Void)?
@@ -55,7 +54,6 @@ public struct SkinRenderView: View {
     externalTexturePathBinding: Binding<String?>?,
     capeImage: Binding<NSImage?>?,
     playerModel: PlayerModel,
-    rotationDuration: TimeInterval,
     backgroundColor: NSColor,
     onSkinDropped: ((NSImage) -> Void)?,
     onCapeDropped: ((NSImage) -> Void)?
@@ -66,7 +64,6 @@ public struct SkinRenderView: View {
     self.externalTexturePathBinding = externalTexturePathBinding
     self.capeImageBinding = capeImage
     self.playerModel = playerModel
-    self.rotationDuration = rotationDuration
     self.backgroundColor = backgroundColor
     self.onSkinDropped = onSkinDropped
     self.onCapeDropped = onCapeDropped
@@ -77,7 +74,6 @@ public struct SkinRenderView: View {
     texturePath: String? = nil,
     capeImage: Binding<NSImage?>? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     onSkinDropped: ((NSImage) -> Void)? = nil,
     onCapeDropped: ((NSImage) -> Void)? = nil
@@ -89,7 +85,6 @@ public struct SkinRenderView: View {
       externalTexturePathBinding: nil,
       capeImage: capeImage,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       onSkinDropped: onSkinDropped,
       onCapeDropped: onCapeDropped
@@ -101,7 +96,6 @@ public struct SkinRenderView: View {
     texturePath: Binding<String?>,
     capeImage: Binding<NSImage?>? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     onSkinDropped: ((NSImage) -> Void)? = nil,
     onCapeDropped: ((NSImage) -> Void)? = nil
@@ -113,7 +107,6 @@ public struct SkinRenderView: View {
       externalTexturePathBinding: texturePath,
       capeImage: capeImage,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       onSkinDropped: onSkinDropped,
       onCapeDropped: onCapeDropped
@@ -125,7 +118,6 @@ public struct SkinRenderView: View {
     skinImage: NSImage,
     capeImage: Binding<NSImage?>? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     onSkinDropped: ((NSImage) -> Void)? = nil,
     onCapeDropped: ((NSImage) -> Void)? = nil
@@ -137,7 +129,6 @@ public struct SkinRenderView: View {
       externalTexturePathBinding: nil,
       capeImage: capeImage,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       onSkinDropped: onSkinDropped,
       onCapeDropped: onCapeDropped
@@ -149,7 +140,6 @@ public struct SkinRenderView: View {
     skinImage: Binding<NSImage?>,
     capeImage: Binding<NSImage?>? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     onSkinDropped: ((NSImage) -> Void)? = nil,
     onCapeDropped: ((NSImage) -> Void)? = nil
@@ -161,7 +151,6 @@ public struct SkinRenderView: View {
       externalTexturePathBinding: nil,
       capeImage: capeImage,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       onSkinDropped: onSkinDropped,
       onCapeDropped: onCapeDropped
@@ -180,7 +169,6 @@ public struct SkinRenderView: View {
           skinImage: skinImage,
           capeImage: currentCapeImage,
           playerModel: playerModel,
-          rotationDuration: rotationDuration,
           backgroundColor: backgroundColor,
           debugMode: false
         )
@@ -189,7 +177,6 @@ public struct SkinRenderView: View {
           texturePath: currentTexturePath,
           capeImage: currentCapeImage,
           playerModel: playerModel,
-          rotationDuration: rotationDuration,
           backgroundColor: backgroundColor,
           debugMode: false
         )

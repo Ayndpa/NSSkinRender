@@ -2,7 +2,7 @@
 //  CharacterAnimationController.swift
 //  SkinRenderKit
 //
-//  Controller for managing character animations (rotation, walking, cape sway)
+//  Controller for managing character animations (walking, cape sway)
 //
 
 import SceneKit
@@ -11,9 +11,6 @@ import SceneKit
 public final class CharacterAnimationController {
 
   private weak var characterNodes: CharacterNodeBuilder.CharacterNodes?
-
-  /// Duration for one complete rotation (0 = no rotation)
-  public var rotationDuration: TimeInterval = CharacterDimensions.Animation.defaultRotationDuration
 
   /// Whether walking animation is enabled
   public private(set) var walkingEnabled: Bool = false
@@ -40,7 +37,6 @@ public final class CharacterAnimationController {
   private let headBobDistance: CGFloat = CharacterDimensions.Animation.headBobDistance
 
   private enum AnimationKey {
-    static let rotation = "rotationAnimation"
     static let capeSway = "capeSwayAnimation"
     static let walkSwing = "walkSwing"
     static let headBob = "headBob"
@@ -52,39 +48,6 @@ public final class CharacterAnimationController {
   /// - Parameter nodes: The character nodes to animate
   public func attach(to nodes: CharacterNodeBuilder.CharacterNodes) {
     self.characterNodes = nodes
-  }
-
-  /// Setup or update the rotation animation
-  public func setupRotationAnimation() {
-    guard let root = characterNodes?.root else { return }
-
-    // Capture current rotation angle from presentation layer (actual rendered state)
-    let currentRotation = root.presentation.eulerAngles.y
-
-    // Remove existing rotation
-    root.removeAction(forKey: AnimationKey.rotation)
-
-    // Restore the current rotation angle so animation continues from here
-    root.eulerAngles.y = currentRotation
-
-    // Only add rotation if duration is positive
-    guard rotationDuration > 0 else { return }
-
-    let rotationAction = SCNAction.rotateBy(
-      x: 0,
-      y: CGFloat.pi * 2,
-      z: 0,
-      duration: rotationDuration
-    )
-    let repeatAction = SCNAction.repeatForever(rotationAction)
-    root.runAction(repeatAction, forKey: AnimationKey.rotation)
-  }
-
-  /// Update rotation duration and restart animation
-  /// - Parameter duration: New rotation duration
-  public func updateRotationDuration(_ duration: TimeInterval) {
-    self.rotationDuration = duration
-    setupRotationAnimation()
   }
 
   /// Start the walking animation
@@ -287,9 +250,6 @@ public final class CharacterAnimationController {
   /// Stop all animations and reset to default state
   public func resetAllAnimations() {
     guard let nodes = characterNodes else { return }
-
-    // Stop rotation
-    nodes.root.removeAction(forKey: AnimationKey.rotation)
 
     // Stop walking
     if walkingEnabled {

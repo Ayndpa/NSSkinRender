@@ -9,12 +9,10 @@ extension SceneKitCharacterViewController {
 
   public static func presentInNewWindow(
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear
   ) {
     let characterVC = SceneKitCharacterViewController(
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor
     )
     let window = NSWindow(
@@ -38,7 +36,6 @@ extension SceneKitCharacterViewController {
     capeTexturePath: String? = nil,
     capeImage: NSImage? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -48,7 +45,6 @@ extension SceneKitCharacterViewController {
     self.capeTexturePath = capeTexturePath
     self.capeImage = capeImage
     self.playerModel = playerModel
-    self.rotationDuration = rotationDuration
     self.backgroundColor = backgroundColor
     self.debugMode = debugMode
 
@@ -65,7 +61,6 @@ extension SceneKitCharacterViewController {
     texturePath: String? = nil,
     capeTexturePath: String? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -75,7 +70,6 @@ extension SceneKitCharacterViewController {
       capeTexturePath: capeTexturePath,
       capeImage: nil,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       debugMode: debugMode
     )
@@ -86,7 +80,6 @@ extension SceneKitCharacterViewController {
     skinImage: NSImage,
     capeImage: NSImage? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -96,7 +89,6 @@ extension SceneKitCharacterViewController {
       capeTexturePath: nil,
       capeImage: capeImage,
       playerModel: playerModel,
-      rotationDuration: rotationDuration,
       backgroundColor: backgroundColor,
       debugMode: debugMode
     )

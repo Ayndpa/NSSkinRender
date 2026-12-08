@@ -19,7 +19,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
   let skinImage: NSImage?
   let capeImage: NSImage?
   let playerModel: PlayerModel
-  let rotationDuration: TimeInterval
   let backgroundColor: NSColor
   let debugMode: Bool
 
@@ -28,7 +27,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     texturePath: String? = nil,
     capeImage: NSImage? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -36,7 +34,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     self.skinImage = nil
     self.capeImage = capeImage
     self.playerModel = playerModel
-    self.rotationDuration = rotationDuration
     self.backgroundColor = backgroundColor
     self.debugMode = debugMode
   }
@@ -46,7 +43,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     skinImage: NSImage,
     capeImage: NSImage? = nil,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -54,7 +50,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     self.skinImage = skinImage
     self.capeImage = capeImage
     self.playerModel = playerModel
-    self.rotationDuration = rotationDuration
     self.backgroundColor = backgroundColor
     self.debugMode = debugMode
   }
@@ -64,7 +59,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     texturePath: String? = nil,
     capeImage: NSImage,
     playerModel: PlayerModel = .steve,
-    rotationDuration: TimeInterval = 15.0,
     backgroundColor: NSColor = .clear,
     debugMode: Bool = false
   ) {
@@ -72,7 +66,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
     self.skinImage = nil
     self.capeImage = capeImage
     self.playerModel = playerModel
-    self.rotationDuration = rotationDuration
     self.backgroundColor = backgroundColor
     self.debugMode = debugMode
   }
@@ -86,7 +79,6 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
         skinImage: skinImage,
         capeImage: capeImage,
         playerModel: playerModel,
-        rotationDuration: rotationDuration,
         backgroundColor: backgroundColor,
         debugMode: debugMode
       )
@@ -95,14 +87,12 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
         texturePath: texturePath,
         capeTexturePath: nil,
         playerModel: playerModel,
-        rotationDuration: rotationDuration,
         backgroundColor: backgroundColor,
         debugMode: debugMode
       )
     } else {
       controller = SceneKitCharacterViewController(
         playerModel: playerModel,
-        rotationDuration: rotationDuration,
         backgroundColor: backgroundColor,
         debugMode: debugMode
       )
@@ -136,8 +126,7 @@ public struct SceneKitCharacterViewRepresentable: NSViewControllerRepresentable 
       nsViewController.removeCapeTexture()
     }
 
-    // Update rotation and background
-    nsViewController.updateRotationDuration(rotationDuration)
+    // Update background
     nsViewController.updateBackgroundColor(backgroundColor)
   }
   

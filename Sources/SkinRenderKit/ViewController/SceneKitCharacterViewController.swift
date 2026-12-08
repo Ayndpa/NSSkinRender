@@ -38,7 +38,6 @@ public class SceneKitCharacterViewController: NSViewController {
   var capeImage: NSImage?
 
   var playerModel: PlayerModel = .steve
-  var rotationDuration: TimeInterval = 15.0
   var backgroundColor: NSColor = .clear
   var debugMode: Bool = false
 
@@ -189,8 +188,6 @@ public class SceneKitCharacterViewController: NSViewController {
 
     // Setup animations
     animationController.attach(to: nodes)
-    animationController.rotationDuration = rotationDuration
-    animationController.setupRotationAnimation()
     animationController.addCapeSwayAnimation()
 
     // Start walking animation by default

@@ -58,13 +58,6 @@ extension SceneKitCharacterViewController {
     applySkinUpdate(image: image)
   }
 
-  public func updateRotationDuration(_ duration: TimeInterval) {
-    // Skip if duration unchanged
-    guard rotationDuration != duration else { return }
-    self.rotationDuration = duration
-    animationController.updateRotationDuration(duration)
-  }
-
   public func updateBackgroundColor(_ color: NSColor) {
     // Skip if color unchanged
     guard backgroundColor != color else { return }
