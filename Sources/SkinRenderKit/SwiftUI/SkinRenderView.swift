@@ -13,6 +13,13 @@ import UniformTypeIdentifiers
 /// Provides a simple interface for displaying character models with drag-and-drop texture customization
 public struct SkinRenderView: View {
 
+  /// Skin passed in by the parent. Kept as plain properties (not @State initial values, which
+  /// SwiftUI only reads once), so a new skin from the parent replaces the shown one.
+  private let providedTexturePath: String?
+  private let providedSkinImage: NSImage?
+
+  /// Skin dropped onto the view when there is no binding to write it to. It overrides the
+  /// provided skin until the parent passes a different one.
   @State private var texturePath: String?
   @State private var internalSkinImage: NSImage?
   
@@ -27,12 +34,12 @@ public struct SkinRenderView: View {
 
   // Computed property: current skin value
   private var currentSkinImage: NSImage? {
-    externalSkinImageBinding?.wrappedValue ?? internalSkinImage
+    externalSkinImageBinding?.wrappedValue ?? internalSkinImage ?? providedSkinImage
   }
   
   // Computed property: current texture path value
   private var currentTexturePath: String? {
-    externalTexturePathBinding?.wrappedValue ?? texturePath
+    externalTexturePathBinding?.wrappedValue ?? texturePath ?? providedTexturePath
   }
   
   // Computed property: current cape value (Binding only)
@@ -58,8 +65,8 @@ public struct SkinRenderView: View {
     onSkinDropped: ((NSImage) -> Void)?,
     onCapeDropped: ((NSImage) -> Void)?
   ) {
-    self._texturePath = State(initialValue: initialTexturePath)
-    self._internalSkinImage = State(initialValue: initialSkinImage)
+    self.providedTexturePath = initialTexturePath
+    self.providedSkinImage = initialSkinImage
     self.externalSkinImageBinding = externalSkinImageBinding
     self.externalTexturePathBinding = externalTexturePathBinding
     self.capeImageBinding = capeImage
@@ -192,6 +199,15 @@ public struct SkinRenderView: View {
       isTargeted: nil
     ) { providers in
       handleDrop(providers: providers, target: .skin)
+    }
+    // A new skin from the parent wins over an earlier drop
+    .onChange(of: providedSkinImage) { _, _ in
+      internalSkinImage = nil
+      texturePath = nil
+    }
+    .onChange(of: providedTexturePath) { _, _ in
+      internalSkinImage = nil
+      texturePath = nil
     }
     // No longer relying on renderKey / .id to force NSViewController rebuild;
     // let SceneKitCharacterViewRepresentable's updateNSViewController handle update logic

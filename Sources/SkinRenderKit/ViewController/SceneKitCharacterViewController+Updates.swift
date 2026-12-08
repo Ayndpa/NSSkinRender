@@ -199,7 +199,7 @@ extension SceneKitCharacterViewController {
     refreshLayers()
   }
 
-  /// FNV-1a over the image's bitmap, nil if it cannot be read
+  /// FNV-1a over the image's bitmap (8 bytes at a time), nil if it cannot be read
   static func fingerprint(of image: NSImage) -> UInt64? {
     guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
           let data = cg.dataProvider?.data,
@@ -208,8 +208,16 @@ extension SceneKitCharacterViewController {
     var hash: UInt64 = 0xcbf2_9ce4_8422_2325
     hash = (hash ^ UInt64(cg.width)) &* 0x100_0000_01b3
     hash = (hash ^ UInt64(cg.height)) &* 0x100_0000_01b3
-    for i in 0..<CFDataGetLength(data) {
+    let count = CFDataGetLength(data)
+    let raw = UnsafeRawPointer(bytes)
+    var i = 0
+    while i + 8 <= count {
+      hash = (hash ^ raw.loadUnaligned(fromByteOffset: i, as: UInt64.self)) &* 0x100_0000_01b3
+      i += 8
+    }
+    while i < count {
       hash = (hash ^ UInt64(bytes[i])) &* 0x100_0000_01b3
+      i += 1
     }
     return hash
   }

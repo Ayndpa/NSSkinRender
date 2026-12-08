@@ -7,20 +7,12 @@
 
 import AppKit
 
-/// Cache key for texture cropping operations
-/// Note: Uses image size and crop region as key, not object identifier
-/// This way even if the same NSImage object is reloaded with different content, caching works correctly as long as the size is the same
+/// Cache key for texture cropping operations: the source image's pixels and the crop region.
+/// Keying by size alone made every 64×32 image (all capes, legacy skins) share entries, so a
+/// new cape kept showing the previous one.
 private struct CropCacheKey: Hashable {
-  let imageSize: CGSize
+  let content: UInt64
   let rect: CGRect
-  
-  init(image: NSImage, rect: CGRect) {
-    // Use the image size as part of the key, not the object identifier
-    // This avoids cache confusion when the same NSImage object loads different content at different times
-    // But a better approach is to clear the cache when the skin updates (already implemented in updateSkinGeometry)
-    self.imageSize = image.size
-    self.rect = rect
-  }
 }
 
 /// Cache entry containing cropped image and transparency info
@@ -54,7 +46,11 @@ public final class TextureCache {
     rect: CGRect,
     cropFunction: (NSImage, CGRect) -> Result<NSImage, TextureProcessor.Error>
   ) -> Result<(NSImage, Bool), TextureProcessor.Error> {
-    let key = CropCacheKey(image: image, rect: rect)
+    guard let content = SceneKitCharacterViewController.fingerprint(of: image) else {
+      // Unreadable bitmap: crop without caching
+      return cropFunction(image, rect).map { ($0, TextureProcessor.hasTransparentPixels($0)) }
+    }
+    let key = CropCacheKey(content: content, rect: rect)
     
     // Check cache
     if let cached = cropCache[key] {
