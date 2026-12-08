@@ -211,12 +211,6 @@ final class CharacterLayerView: NSView {
         boneLayers[bone] = layer
       }
 
-      // Grow each face a hair so neighbors overlap instead of leaving antialiased seams
-      let scale = max(0.0001, simd_length(SIMD3(model.rig.rootPlacement.columns.0.x,
-                                                 model.rig.rootPlacement.columns.0.y,
-                                                 model.rig.rootPlacement.columns.0.z)))
-      let grow: Float = 0.02 / scale
-
       for face in model.faces {
         let layer = CALayer()
         layer.actions = Self.noActions
@@ -227,9 +221,9 @@ final class CharacterLayerView: NSView {
         layer.magnificationFilter = .nearest
         layer.minificationFilter = .nearest
 
-        let lu = simd_length(face.u), lv = simd_length(face.v)
-        let u = face.u * ((lu + 2 * grow) / max(lu, 0.0001))
-        let v = face.v * ((lv + 2 * grow) / max(lv, 0.0001))
+        // Faces keep their exact size: grown faces would poke out past the corners of voxels
+        // and get sorted in front of their neighbors, drawing thin lines across the skin
+        let u = face.u, v = face.v
         let cross = simd_cross(face.u, face.v)
         let n = simd_length(cross) > 0 ? simd_normalize(cross) : face.normal
         let c = face.center
