@@ -110,11 +110,11 @@ public class SceneKitCharacterViewController: NSViewController {
     )
   }()
 
-  lazy var walkingAnimationButton: NSButton = {
+  lazy var idleAnimationButton: NSButton = {
     createDebugButton(
       yPosition: 180,
-      title: "Start Walking",
-      action: #selector(toggleWalkingAnimationAction)
+      title: "Stop Idle",
+      action: #selector(toggleIdleAnimationAction)
     )
   }()
 
@@ -200,8 +200,8 @@ public class SceneKitCharacterViewController: NSViewController {
     animationController.attach(to: nodes)
     animationController.addCapeSwayAnimation()
 
-    // Start walking animation by default
-    animationController.startWalkingAnimation()
+    // Play the idle animation by default
+    animationController.startIdleAnimation()
 
     // Apply visibility state
     nodes.setOuterLayersHidden(!showOuterLayers)
@@ -217,7 +217,7 @@ public class SceneKitCharacterViewController: NSViewController {
   var animationState: SkinAnimationState {
     guard let nodes = characterNodes else { return SkinAnimationState() }
     var state = SkinAnimationState()
-    state.walking = animationController.walkingEnabled
+    state.idle = animationController.idleEnabled
     if let pivot = nodes.capePivot, !pivot.isHidden {
       state.capeSway = pivot.action(forKey: "capeSwayAnimation") != nil
     }
@@ -234,7 +234,7 @@ public class SceneKitCharacterViewController: NSViewController {
     layerView.display(model: SkinLayerModelBuilder.build(nodes: nodes, scene: scene), state: animationState)
   }
 
-  /// Pick up animation changes (walking, cape sway)
+  /// Pick up animation changes (idle, cape sway)
   func refreshAnimations() {
     layerView?.update(state: animationState)
   }

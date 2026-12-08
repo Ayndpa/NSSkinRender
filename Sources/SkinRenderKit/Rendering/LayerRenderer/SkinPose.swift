@@ -2,8 +2,8 @@
 //  SkinPose.swift
 //  SkinRenderKit
 //
-//  Closed-form version of the SCNAction animations in CharacterAnimationController, so the
-//  layer renderer can sample the same motion for Core Animation keyframes and lighting.
+//  Closed-form character animations (idle loop, cape sway), sampled by the layer renderer
+//  for Core Animation keyframes and lighting.
 //
 
 import Foundation
@@ -11,17 +11,15 @@ import simd
 
 /// Which animations are running
 struct SkinAnimationState: Equatable {
-  var walking: Bool = false
+  var idle: Bool = false
   var capeSway: Bool = false
 }
 
 enum SkinPose {
 
-  static let walkCycle = CharacterDimensions.Animation.walkingCycleDuration
+  static let idleCycle = CharacterDimensions.Animation.idleCycleDuration
   static let capeSegments: [TimeInterval] = [2.0, 1.5, 2.0, 1.5]
   static var capeCycle: TimeInterval { capeSegments.reduce(0, +) }
-  /// Walking starts a quarter cycle in, where the limbs pass through their rest angle
-  static let walkStartOffset: TimeInterval = walkCycle / 4
 
   // MARK: Timing
 
@@ -44,57 +42,104 @@ enum SkinPose {
     return 3 * (1 - t) * t * t + t * t * t
   }
 
-  /// Limb swing in -1...1: forward half then backward half, eased like the SCNAction sequence
-  static func swing(_ walkTime: Double) -> Double {
-    let half = walkCycle / 2
-    var q = walkTime.truncatingRemainder(dividingBy: walkCycle)
-    if q < 0 { q += walkCycle }
-    q /= half
-    return q < 1 ? -1 + 2 * ease(q) : 1 - 2 * ease(q - 1)
+  // MARK: Idle
+
+  /// One idle keyframe: euler angles (radians, applied Z·Y·X) and an offset in skin pixels
+  struct IdleKey {
+    let time: Double
+    let rotation: SIMD3<Float>
+    var position: SIMD3<Float> = .zero
+  }
+
+  /// Gentle breathing loop: the head looks around a little, the whole body sinks and leans
+  /// slightly, the arms drift back. Parts are named from the character's side (rightArm is
+  /// at -x, the viewer's left).
+  static let idleKeys: [SkinBone: [IdleKey]] = [
+    .head: [
+      IdleKey(time: 0, rotation: SIMD3(0, 0, 0)),
+      IdleKey(time: 1, rotation: SIMD3(-0.05, 0.1, 0)),
+      IdleKey(time: 2, rotation: SIMD3(0.05, -0.1, 0)),
+      IdleKey(time: 4, rotation: SIMD3(0, 0, 0)),
+    ],
+    .body: [
+      IdleKey(time: 0, rotation: SIMD3(0, 0, 0)),
+      IdleKey(time: 2, rotation: SIMD3(0.02, 0, 0), position: SIMD3(0, -0.2, 0)),
+      IdleKey(time: 4, rotation: SIMD3(0, 0, 0)),
+    ],
+    .rightArm: [
+      IdleKey(time: 0, rotation: SIMD3(0, 0, 0)),
+      IdleKey(time: 2, rotation: SIMD3(0.05, 0, 0.02)),
+      IdleKey(time: 4, rotation: SIMD3(0, 0, 0)),
+    ],
+    .leftArm: [
+      IdleKey(time: 0, rotation: SIMD3(0, 0, 0)),
+      IdleKey(time: 2, rotation: SIMD3(0.05, 0, -0.02)),
+      IdleKey(time: 4, rotation: SIMD3(0, 0, 0)),
+    ],
+  ]
+
+  /// Rotation and offset of a part at `time` seconds into the idle loop, smoothstep-eased
+  /// between keyframes
+  static func idle(_ bone: SkinBone, at time: Double) -> (rotation: SIMD3<Float>, position: SIMD3<Float>) {
+    guard let keys = idleKeys[bone], let first = keys.first, let last = keys.last else { return (.zero, .zero) }
+    var t = time.truncatingRemainder(dividingBy: idleCycle)
+    if t < 0 { t += idleCycle }
+    if t <= first.time { return (first.rotation, first.position) }
+    if t >= last.time { return (last.rotation, last.position) }
+    for (a, b) in zip(keys, keys.dropFirst()) where t <= b.time {
+      let x = Float((t - a.time) / (b.time - a.time))
+      let k = x * x * (3 - 2 * x)
+      return (a.rotation + (b.rotation - a.rotation) * k, a.position + (b.position - a.position) * k)
+    }
+    return (last.rotation, last.position)
+  }
+
+  /// Z·Y·X euler rotation, the order the idle keyframes were authored in
+  static func rotationZYX(_ e: SIMD3<Float>) -> simd_float4x4 {
+    rotationZ(e.z) * rotationY(e.y) * rotationX(e.x)
   }
 
   // MARK: Bones
 
-  /// Local transform of a bone at `time` seconds after the animations started
+  /// Local transform of a bone (in the character root's space) at `idleTime` / `capeTime`
+  /// seconds after those animations started
   static func local(
     _ bone: SkinBone,
     rig: SkinRig,
     state: SkinAnimationState,
-    walkTime: Double?,
+    idleTime: Double?,
     capeTime: Double?
   ) -> simd_float4x4 {
-    var position = rig.restPosition[bone] ?? .zero
+    let position = rig.restPosition[bone] ?? .zero
     var euler = rig.restEuler[bone] ?? .zero
-
-    if state.walking, let walkTime {
-      let s = Float(swing(walkTime + walkStartOffset))
-      let arm = Float(CharacterDimensions.Animation.armSwingAmplitude)
-      let leg = Float(CharacterDimensions.Animation.legSwingAmplitude)
-      switch bone {
-      case .rightArm: euler = SIMD3(arm * s, 0, 0)
-      case .leftArm: euler = SIMD3(-arm * s, 0, 0)
-      case .rightLeg: euler = SIMD3(-leg * s, 0, 0)
-      case .leftLeg: euler = SIMD3(leg * s, 0, 0)
-      case .head:
-        position.y = Float(CharacterDimensions.headY)
-          + Float(CharacterDimensions.Animation.headBobDistance) * (s + 1) / 2
-      default: break
-      }
-    }
 
     if bone == .cape {
       euler = SIMD3(CharacterDimensions.capeBaseAngle, 0, 0)
-      if state.capeSway, let capeTime { euler = capeEuler(capeTime, walking: state.walking) }
+      if state.capeSway, let capeTime { euler = capeEuler(capeTime) }
     }
+    var local = translation(position) * rotation(euler: euler)
 
-    return translation(position) * rotation(euler: euler)
+    guard state.idle, let idleTime else { return local }
+    switch bone {
+    case .head:
+      // Turn around the neck, not the middle of the head
+      let neck = position - SIMD3(0, Float(CharacterDimensions.headSize) / 2, 0)
+      local = translation(neck) * rotationZYX(idle(.head, at: idleTime).rotation) * translation(-neck) * local
+    case .rightArm, .leftArm:
+      // Arms already pivot at the shoulder
+      local = local * rotationZYX(idle(bone, at: idleTime).rotation)
+    default: break
+    }
+    // The body keyframes move the whole character, around the middle of the torso
+    let body = idle(.body, at: idleTime)
+    let torso = rig.restPosition[.body] ?? .zero
+    return translation(torso + body.position) * rotationZYX(body.rotation) * translation(-torso) * local
   }
 
   /// Cape pivot euler angles during the sway loop
-  static func capeEuler(_ time: Double, walking: Bool) -> SIMD3<Float> {
+  static func capeEuler(_ time: Double) -> SIMD3<Float> {
     let base = CharacterDimensions.capeBaseAngle
     let amp = CharacterDimensions.Animation.capeSwayAmplitude
-      * (walking ? CharacterDimensions.Animation.capeSwayWalkingMultiplier : 1)
     let side = CharacterDimensions.Animation.capeSideSwayAngle
     let targets: [SIMD2<Float>] = [SIMD2(base + amp, side), SIMD2(base, 0), SIMD2(base + amp, -side), SIMD2(base, 0)]
 

@@ -133,7 +133,7 @@ enum SkinLayerModelBuilder {
 
   /// SceneKit's highlight strength relative to the specular color. The color's alpha has no
   /// effect: white at alpha 0.2 (base layer) and 0.1 (cape, outer layer) both measure ≈ 0.8,
-  /// fitted on walking and cape frames where surfaces swing through the highlight.
+  /// fitted on animated and cape frames where surfaces swing through the highlight.
   static let specularGain: Float = 0.8
 
   private static func specularStrength(_ contents: Any?) -> Float {

@@ -46,7 +46,7 @@ final class CharacterLayerView: NSView {
   private let bakeQueue = DispatchQueue(label: "SkinRenderKit.layerBake", qos: .userInitiated)
 
   /// Media time origins of the running loops
-  private var walkBegin: CFTimeInterval = 0
+  private var idleBegin: CFTimeInterval = 0
   private var capeBegin: CFTimeInterval = 0
 
   var backgroundColor: NSColor = .clear {
@@ -72,7 +72,7 @@ final class CharacterLayerView: NSView {
   var debugFaceCount: Int { faceLayers.count }
   var debugCulling = true
   var debugCulledCount: Int { visibility.filter { $0?.contains(false) ?? false }.count }
-  var debugWalkBegin: CFTimeInterval { walkBegin }
+  var debugIdleBegin: CFTimeInterval { idleBegin }
   var debugCapeBegin: CFTimeInterval { capeBegin }
 
   // MARK: Camera
@@ -206,7 +206,7 @@ final class CharacterLayerView: NSView {
       for bone in SkinBone.allCases where model.bones.contains(bone) {
         let layer = CATransformLayer()
         layer.actions = Self.noActions
-        layer.transform = CATransform3D(SkinPose.local(bone, rig: model.rig, state: SkinAnimationState(), walkTime: nil, capeTime: nil))
+        layer.transform = CATransform3D(SkinPose.local(bone, rig: model.rig, state: SkinAnimationState(), idleTime: nil, capeTime: nil))
         rootLayer.addSublayer(layer)
         boneLayers[bone] = layer
       }
@@ -249,25 +249,29 @@ final class CharacterLayerView: NSView {
   // MARK: Animation
 
   private func applyStateChange(from old: SkinAnimationState, to new: SkinAnimationState, now: CFTimeInterval, animated: Bool) {
-    if new.walking && !old.walking { walkBegin = now }
+    if new.idle && !old.idle { idleBegin = now }
     if new.capeSway && !old.capeSway { capeBegin = now }
 
     guard let model else { return }
     withoutActions {
       for (bone, layer) in boneLayers {
-        let isLimb = bone != .body && bone != .cape
-        let loops = isLimb ? new.walking : new.capeSway
+        // Every bone follows the idle loop (the torso bob carries the cape too); the cape also sways
+        let idle = new.idle
+        let sway = bone == .cape && new.capeSway
         let previous = layer.presentation()?.transform
         layer.removeAnimation(forKey: "pose")
-        let rest = SkinPose.local(bone, rig: model.rig, state: SkinAnimationState(), walkTime: nil, capeTime: nil)
+        let rest = SkinPose.local(bone, rig: model.rig, state: SkinAnimationState(), idleTime: nil, capeTime: nil)
         layer.transform = CATransform3D(rest)
-        if loops {
-          let duration = isLimb ? SkinPose.walkCycle : SkinPose.capeCycle
-          let count = isLimb ? 32 : 70
+        if idle || sway {
+          // Both loops together repeat after the product of their lengths
+          let duration = (idle ? SkinPose.idleCycle : 1) * (sway ? SkinPose.capeCycle : 1)
+          let begin = sway ? capeBegin : idleBegin
+          let count = max(32, Int(duration * 10))
           let values: [NSValue] = (0...count).map { k in
             let t = duration * Double(k) / Double(count)
             return NSValue(caTransform3D: CATransform3D(SkinPose.local(
-              bone, rig: model.rig, state: new, walkTime: isLimb ? t : nil, capeTime: isLimb ? nil : t
+              bone, rig: model.rig, state: new,
+              idleTime: idle ? t + (begin - idleBegin) : nil, capeTime: sway ? t + (begin - capeBegin) : nil
             )))
           }
           let animation = CAKeyframeAnimation(keyPath: "transform")
@@ -275,7 +279,7 @@ final class CharacterLayerView: NSView {
           animation.keyTimes = (0...count).map { NSNumber(value: Double($0) / Double(count)) }
           animation.duration = duration
           animation.repeatCount = .infinity
-          animation.beginTime = isLimb ? walkBegin : capeBegin
+          animation.beginTime = begin
           animation.isRemovedOnCompletion = false
           layer.add(animation, forKey: "pose")
         } else if animated, let previous, !CATransform3DEqualToTransform(previous, layer.transform) {
@@ -303,17 +307,17 @@ final class CharacterLayerView: NSView {
     let s = state
 
     func plan(faces: [Int], cape: Bool) -> SkinBakePlan {
-      if cape ? s.capeSway : s.walking {
-        let duration = cape ? SkinPose.capeCycle : SkinPose.walkCycle
+      if cape ? s.capeSway : s.idle {
+        let duration = cape ? SkinPose.capeCycle : SkinPose.idleCycle
         let count = cape ? 28 : 16
         let poses = (0..<count).map { k in
           let t = duration * Double(k) / Double(count)
-          return baker.sample(state: s, walkTime: cape ? nil : t, capeTime: cape ? t : nil)
+          return baker.sample(state: s, idleTime: cape ? nil : t, capeTime: cape ? t : nil)
         }
-        return SkinBakePlan(duration: duration, beginTime: cape ? capeBegin : walkBegin, poses: poses, faces: faces,
-                            signature: "\(cape ? "cape" : "walk")\(count)-\(s.walking)")
+        return SkinBakePlan(duration: duration, beginTime: cape ? capeBegin : idleBegin, poses: poses, faces: faces,
+                            signature: "\(cape ? "cape" : "idle")\(count)-\(s.idle)")
       }
-      let pose = baker.sample(state: s, walkTime: nil, capeTime: nil)
+      let pose = baker.sample(state: s, idleTime: nil, capeTime: nil)
       return SkinBakePlan(duration: 0, beginTime: 0, poses: [pose], faces: faces, signature: "rest")
     }
 
