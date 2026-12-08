@@ -110,129 +110,137 @@ final class SkinLightingBaker {
 
   // MARK: Shadows
 
-  /// Occluder quads of one bone, in that bone's space
+  /// Occluder quad of one bone, in that bone's space
   private struct Caster {
+    let origin: SIMD3<Float>
+    let u: SIMD3<Float>
+    let v: SIMD3<Float>
+    let n: SIMD3<Float>
+  }
+
+  private let casters: [SkinBone: [Caster]]
+
+  private static func makeCasters(_ model: SkinLayerModel) -> [SkinBone: [Caster]] {
+    var result: [SkinBone: [Caster]] = [:]
+    for face in model.faces where face.texture != nil || face.color.w > 0.5 {
+      result[face.bone, default: []].append(Caster(origin: face.origin, u: face.u, v: face.v, n: face.normal))
+    }
+    return result
+  }
+
+  /// Occluder quad in world space for one pose, with its extent seen from the light
+  private struct WorldQuad {
     let origin: SIMD3<Float>
     let u: SIMD3<Float>
     let v: SIMD3<Float>
     let n: SIMD3<Float>
     let uu: Float
     let vv: Float
+    /// Bounds across the light direction (light frame e1, e2)
+    let lo: SIMD2<Float>
+    let hi: SIMD2<Float>
+    /// Farthest extent toward the light
+    let top: Float
   }
 
-  private let casters: [SkinBone: (lo: SIMD3<Float>, hi: SIMD3<Float>, quads: [Caster])]
+  /// Orthonormal frame with the light along its third axis
+  private struct LightFrame {
+    let toLight: SIMD3<Float>
+    let e1: SIMD3<Float>
+    let e2: SIMD3<Float>
+    /// Soft shadow kernel: center + 4 points on a ring perpendicular to the light
+    let kernel: [SIMD3<Float>]
 
-  private static func makeCasters(_ model: SkinLayerModel) -> [SkinBone: (lo: SIMD3<Float>, hi: SIMD3<Float>, quads: [Caster])] {
-    var result: [SkinBone: (lo: SIMD3<Float>, hi: SIMD3<Float>, quads: [Caster])] = [:]
-    for face in model.faces where face.texture != nil || face.color.w > 0.5 {
-      let q = Caster(origin: face.origin, u: face.u, v: face.v, n: face.normal,
-                     uu: simd_length_squared(face.u), vv: simd_length_squared(face.v))
-      let corners = [face.origin, face.origin + face.u, face.origin + face.v, face.origin + face.u + face.v]
-      var entry = result[face.bone] ?? (lo: corners[0], hi: corners[0], quads: [])
-      for c in corners {
-        entry.lo = simd_min(entry.lo, c)
-        entry.hi = simd_max(entry.hi, c)
-      }
-      entry.quads.append(q)
-      result[face.bone] = entry
+    init(toLight: SIMD3<Float>, penumbra: Float) {
+      self.toLight = toLight
+      let helper: SIMD3<Float> = abs(toLight.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
+      e1 = simd_normalize(simd_cross(toLight, helper))
+      e2 = simd_cross(toLight, e1)
+      kernel = [.zero, e1 * penumbra, -e1 * penumbra, e2 * penumbra, -e2 * penumbra]
     }
-    for (bone, entry) in result {
-      result[bone] = (entry.lo - 0.01, entry.hi + 0.01, entry.quads)
+
+    func across(_ p: SIMD3<Float>) -> SIMD2<Float> { SIMD2(simd_dot(p, e1), simd_dot(p, e2)) }
+  }
+
+  /// Every caster quad of one pose in world space
+  private func worldQuads(_ pose: SkinPoseSample, frame: LightFrame) -> [WorldQuad] {
+    var result: [WorldQuad] = []
+    result.reserveCapacity(casters.values.reduce(0) { $0 + $1.count })
+    for (bone, quads) in casters {
+      guard let m = pose.world[bone] else { continue }
+      for q in quads {
+        let o4 = m * SIMD4(q.origin, 1), u4 = m * SIMD4(q.u, 0), v4 = m * SIMD4(q.v, 0), n4 = m * SIMD4(q.n, 0)
+        let o = SIMD3(o4.x, o4.y, o4.z), u = SIMD3(u4.x, u4.y, u4.z), v = SIMD3(v4.x, v4.y, v4.z)
+        var lo = frame.across(o), hi = lo, top = simd_dot(o, frame.toLight)
+        for c in [o + u, o + v, o + u + v] {
+          let a = frame.across(c)
+          lo = simd_min(lo, a)
+          hi = simd_max(hi, a)
+          top = max(top, simd_dot(c, frame.toLight))
+        }
+        result.append(WorldQuad(origin: o, u: u, v: v, n: simd_normalize(SIMD3(n4.x, n4.y, n4.z)),
+                                uu: simd_length_squared(u), vv: simd_length_squared(v), lo: lo, hi: hi, top: top))
+      }
     }
     return result
   }
 
-  /// Ray toward the shadow light from each world point; returns the occluded fraction per point
-  private final class RayCaster {
-    struct BoneSpace {
-      let bone: SkinBone
-      let inverse: simd_float4x4
-      let lo: SIMD3<Float>
-      let hi: SIMD3<Float>
-      let quads: [Caster]
-    }
-    let spaces: [BoneSpace]
-    let offsets: [SIMD3<Float>]
-    let dirLocal: [SIMD3<Float>]
-
-    init(spaces: [BoneSpace], toLight: SIMD3<Float>, penumbra: Float) {
-      self.spaces = spaces
-      self.toLight = toLight
-      // Kernel: center + 4 points on a ring perpendicular to the light
-      let helper: SIMD3<Float> = abs(toLight.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
-      let e1 = simd_normalize(simd_cross(toLight, helper)), e2 = simd_cross(toLight, e1)
-      offsets = [.zero, e1 * penumbra, -e1 * penumbra, e2 * penumbra, -e2 * penumbra]
-      dirLocal = spaces.map { space in
-        let d = space.inverse * SIMD4(toLight, 0)
-        return SIMD3(d.x, d.y, d.z)
+  /// Fraction of the soft-shadow kernel at `p` (surface normal `n`) blocked by `quads`
+  private func occlusion(at p: SIMD3<Float>, normal n: SIMD3<Float>, frame: LightFrame, quads: [WorldQuad]) -> Float {
+    let l = frame.toLight
+    let ndl = max(0.05, simd_dot(n, l))
+    var hits = 0
+    for o in frame.kernel {
+      // Slide kernel samples that fall below the surface back up along the light direction,
+      // like a shadow-map lookup at a neighboring texel
+      let below = -simd_dot(o, n)
+      let start = p + o + (below > 0 ? l * (below / ndl) : .zero)
+      let flat = frame.across(start)
+      for q in quads {
+        // The ray runs along the light: it can only hit quads whose shadow covers this point
+        guard flat.x >= q.lo.x, flat.x <= q.hi.x, flat.y >= q.lo.y, flat.y <= q.hi.y else { continue }
+        let denom = simd_dot(q.n, l)
+        if abs(denom) < 1e-6 { continue }
+        let t = simd_dot(q.n, q.origin - start) / denom
+        if t <= 1e-3 { continue }
+        let rel = start + l * t - q.origin
+        let a = simd_dot(rel, q.u), b = simd_dot(rel, q.v)
+        if a >= 0, a <= q.uu, b >= 0, b <= q.vv { hits += 1; break }
       }
     }
-
-    let toLight: SIMD3<Float>
-
-    func occlusion(at p: SIMD3<Float>, normal n: SIMD3<Float>) -> Float {
-      var hits = 0
-      let ndl = max(0.05, simd_dot(n, toLight))
-      for o in offsets {
-        // Slide kernel samples that fall below the surface back up along the light direction,
-        // like a shadow-map lookup at a neighboring texel
-        let below = -simd_dot(o, n)
-        let start = p + o + (below > 0 ? toLight * (below / ndl) : .zero)
-        if blocked(start) { hits += 1 }
-      }
-      return Float(hits) / Float(offsets.count)
-    }
-
-    private func blocked(_ p: SIMD3<Float>) -> Bool {
-      for (index, space) in spaces.enumerated() {
-        let o4 = space.inverse * SIMD4(p, 1)
-        let o = SIMD3(o4.x, o4.y, o4.z)
-        let d = dirLocal[index]
-        guard slab(o, d, space.lo, space.hi) else { continue }
-        for q in space.quads {
-          let denom = simd_dot(q.n, d)
-          if abs(denom) < 1e-6 { continue }
-          let t = simd_dot(q.n, q.origin - o) / denom
-          if t <= 1e-3 { continue }
-          let rel = o + d * t - q.origin
-          let a = simd_dot(rel, q.u), b = simd_dot(rel, q.v)
-          if a >= 0, a <= q.uu, b >= 0, b <= q.vv { return true }
-        }
-      }
-      return false
-    }
-
-    private func slab(_ o: SIMD3<Float>, _ d: SIMD3<Float>, _ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> Bool {
-      var tMin: Float = 0, tMax: Float = .greatestFiniteMagnitude
-      for axis in 0..<3 {
-        if abs(d[axis]) < 1e-8 {
-          if o[axis] < lo[axis] || o[axis] > hi[axis] { return false }
-          continue
-        }
-        var t0 = (lo[axis] - o[axis]) / d[axis], t1 = (hi[axis] - o[axis]) / d[axis]
-        if t0 > t1 { swap(&t0, &t1) }
-        tMin = max(tMin, t0)
-        tMax = min(tMax, t1)
-        if tMin > tMax { return false }
-      }
-      return true
-    }
-  }
-
-  private func rayCaster(for pose: SkinPoseSample) -> RayCaster? {
-    guard let shadowLight else { return nil }
-    let spaces = casters.compactMap { bone, entry -> RayCaster.BoneSpace? in
-      guard let world = pose.world[bone] else { return nil }
-      return RayCaster.BoneSpace(bone: bone, inverse: world.inverse, lo: entry.lo, hi: entry.hi, quads: entry.quads)
-    }
-    return RayCaster(spaces: spaces, toLight: shadowLight.toLight, penumbra: penumbra)
+    return Float(hits) / Float(frame.kernel.count)
   }
 
   /// Occlusion of the shadow light for every face at one pose.
   /// Textured faces get a (maskScale·w × maskScale·h) grid, row 0 at the top; others one value.
   /// Faces turned away from the light return nil (their self shadow already covers them).
   func occlusion(pose: SkinPoseSample, faces indices: [Int]) -> [Int: [Float]] {
-    guard let shadowLight, let caster = rayCaster(for: pose) else { return [:] }
+    guard let shadowLight else { return [:] }
+    let frame = LightFrame(toLight: shadowLight.toLight, penumbra: penumbra)
+    let all = worldQuads(pose, frame: frame)
+    guard !all.isEmpty else { return [:] }
+
+    // Bucket the quads in a grid across the light, so each face only looks at its neighborhood
+    var gridLo = all[0].lo, gridHi = all[0].hi
+    for q in all {
+      gridLo = simd_min(gridLo, q.lo)
+      gridHi = simd_max(gridHi, q.hi)
+    }
+    let cells = 24
+    let cellSize = simd_max((gridHi - gridLo) / Float(cells), SIMD2(repeating: 0.0001))
+    func cell(_ p: SIMD2<Float>) -> SIMD2<Int> {
+      let c = (p - gridLo) / cellSize
+      return SIMD2(min(cells - 1, max(0, Int(c.x))), min(cells - 1, max(0, Int(c.y))))
+    }
+    var grid = [[Int32]](repeating: [], count: cells * cells)
+    for (i, q) in all.enumerated() {
+      let a = cell(q.lo), b = cell(q.hi)
+      for y in a.y...b.y {
+        for x in a.x...b.x { grid[y * cells + x].append(Int32(i)) }
+      }
+    }
+    var seen = [Int32](repeating: -1, count: all.count)
+
     var result: [Int: [Float]] = [:]
     for index in indices {
       let face = model.faces[index]
@@ -247,6 +255,31 @@ final class SkinLightingBaker {
         return SIMD3(w.x, w.y, w.z) + lift
       }
 
+      // Quads that can shadow some part of this face: overlapping it across the light (with the
+      // kernel's reach) and reaching closer to the light than its lowest point
+      let corners = [face.origin, face.origin + face.u, face.origin + face.v, face.origin + face.u + face.v].map(world)
+      var lo = frame.across(corners[0]), hi = lo, bottom = simd_dot(corners[0], frame.toLight)
+      for c in corners.dropFirst() {
+        lo = simd_min(lo, frame.across(c))
+        hi = simd_max(hi, frame.across(c))
+        bottom = min(bottom, simd_dot(c, frame.toLight))
+      }
+      let reach = penumbra + 0.01
+      lo -= reach
+      hi += reach
+      var quads: [WorldQuad] = []
+      let a = cell(lo), b = cell(hi), stamp = Int32(index)
+      for y in a.y...b.y {
+        for x in a.x...b.x {
+          for i in grid[y * cells + x] where seen[Int(i)] != stamp {
+            seen[Int(i)] = stamp
+            let q = all[Int(i)]
+            if q.top > bottom, q.lo.x <= hi.x, q.hi.x >= lo.x, q.lo.y <= hi.y, q.hi.y >= lo.y { quads.append(q) }
+          }
+        }
+      }
+      guard !quads.isEmpty else { continue }
+
       if let texture = face.texture {
         let s = Self.maskScale
         let w = texture.width * s, h = texture.height * s
@@ -255,14 +288,14 @@ final class SkinLightingBaker {
         for y in 0..<h {
           for x in 0..<w {
             let fu = (Float(x) + 0.5) / Float(w), fv = 1 - (Float(y) + 0.5) / Float(h)
-            let value = caster.occlusion(at: world(face.origin + face.u * fu + face.v * fv), normal: n)
+            let value = occlusion(at: world(face.origin + face.u * fu + face.v * fv), normal: n, frame: frame, quads: quads)
             values[y * w + x] = value
             if value > 0 { any = true }
           }
         }
         if any { result[index] = values }
       } else {
-        let value = caster.occlusion(at: world(face.center), normal: n)
+        let value = occlusion(at: world(face.center), normal: n, frame: frame, quads: quads)
         if value > 0 { result[index] = [value] }
       }
     }
