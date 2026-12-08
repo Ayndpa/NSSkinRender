@@ -367,7 +367,13 @@ private struct VoxelMesh {
       let dv = face.v * simd_dot(simd_abs(face.v), half)
 
       let base = vertexCount
-      for corner in [faceCenter - du - dv, faceCenter + du - dv, faceCenter + du + dv, faceCenter - du + dv] {
+      let corners: [SIMD3<Float>] = [
+        faceCenter - du - dv,
+        faceCenter + du - dv,
+        faceCenter + du + dv,
+        faceCenter - du + dv,
+      ]
+      for corner in corners {
         positions.append(contentsOf: [corner.x, corner.y, corner.z])
         normals.append(contentsOf: [face.n.x, face.n.y, face.n.z])
         colors.append(contentsOf: [color.x, color.y, color.z, color.w])
