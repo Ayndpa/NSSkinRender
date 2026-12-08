@@ -46,11 +46,8 @@ final class SkinLightingBaker {
 
   // MARK: Poses
 
-  /// Extra rotation of the whole character (see CharacterLayerView.characterTilt)
-  var tilt = matrix_identity_float4x4
-
   func sample(state: SkinAnimationState, idleTime: Double?, capeTime: Double?) -> SkinPoseSample {
-    let root = SkinPose.root(rig: model.rig, extra: tilt)
+    let root = model.rig.rootPlacement
     var world: [SkinBone: simd_float4x4] = [:]
     for bone in model.bones {
       world[bone] = root * SkinPose.local(bone, rig: model.rig, state: state, idleTime: idleTime, capeTime: capeTime)

@@ -18,111 +18,28 @@ public enum ImageDropHandler {
     case loadFailed(String)
   }
 
-  /// Load an NSImage from an NSItemProvider
-  /// - Parameters:
-  ///   - provider: The item provider from drag operation
-  ///   - completion: Callback with the loaded image or nil
+  /// Load an NSImage from a dropped item: an image object, a file URL or image data.
+  /// `completion` may run on any thread.
   public static func loadImage(
     from provider: NSItemProvider,
     completion: @escaping (NSImage?) -> Void
   ) {
-    // Try NSImage object first (for in-app drag)
     if provider.canLoadObject(ofClass: NSImage.self) {
       provider.loadObject(ofClass: NSImage.self) { object, _ in
         completion(object as? NSImage)
       }
-      return
-    }
-
-    // Try file URL
-    if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-      loadImageFromFileURL(provider: provider, completion: completion)
-      return
-    }
-
-    // Try PNG data
-    if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
-      loadImageFromData(provider: provider, typeIdentifier: UTType.png.identifier, completion: completion)
-      return
-    }
-
-    // Try JPEG data
-    if provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) {
-      loadImageFromData(provider: provider, typeIdentifier: UTType.jpeg.identifier, completion: completion)
-      return
-    }
-
-    // Try generic image
-    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-      loadImageFromGeneric(provider: provider, completion: completion)
-      return
-    }
-
-    completion(nil)
-  }
-
-  private static func loadImageFromFileURL(
-    provider: NSItemProvider,
-    completion: @escaping (NSImage?) -> Void
-  ) {
-    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
-      guard error == nil else {
-        completion(nil)
-        return
+    } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+      provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+        let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+        guard let url, url.isFileURL else { return completion(nil) }
+        completion(NSImage(contentsOf: url))
       }
-
-      var imageURL: URL?
-
-      if let data = item as? Data {
-        imageURL = URL(dataRepresentation: data, relativeTo: nil)
-      } else if let url = item as? URL {
-        imageURL = url
-      } else if let nsUrl = item as? NSURL {
-        imageURL = nsUrl as URL
+    } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+      provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+        completion(data.flatMap(NSImage.init(data:)))
       }
-
-      guard let url = imageURL,
-            url.isFileURL,
-            FileManager.default.fileExists(atPath: url.path) else {
-        completion(nil)
-        return
-      }
-
-      completion(NSImage(contentsOf: url))
-    }
-  }
-
-  private static func loadImageFromData(
-    provider: NSItemProvider,
-    typeIdentifier: String,
-    completion: @escaping (NSImage?) -> Void
-  ) {
-    provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in
-      guard error == nil, let data = item as? Data else {
-        completion(nil)
-        return
-      }
-      completion(NSImage(data: data))
-    }
-  }
-
-  private static func loadImageFromGeneric(
-    provider: NSItemProvider,
-    completion: @escaping (NSImage?) -> Void
-  ) {
-    provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, error in
-      guard error == nil else {
-        completion(nil)
-        return
-      }
-
-      if let data = item as? Data {
-        completion(NSImage(data: data))
-      } else if let image = item as? NSImage {
-        completion(image)
-      } else {
-        completion(nil)
-      }
+    } else {
+      completion(nil)
     }
   }
 

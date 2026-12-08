@@ -3,25 +3,12 @@
 //  SkinRenderKit
 //
 
-import SceneKit
-
-/// Simple value type for representing SceneKit box dimensions.
-public struct BoxDimensions {
-  public let width: CGFloat
-  public let height: CGFloat
-  public let length: CGFloat
-
-  public init(width: CGFloat, height: CGFloat, length: CGFloat) {
-    self.width = width
-    self.height = height
-    self.length = length
-  }
-}
+import simd
 
 /// Represents the supported Minecraft player model variants.
 ///
-/// Steve and Alex differ primarily in arm width, which affects geometry
-/// dimensions and attachment positions used by the SceneKit rig.
+/// Steve and Alex differ only in arm width, which affects the arm boxes, their texture
+/// regions and where they attach to the body.
 public enum PlayerModel: String, CaseIterable {
   /// Classic model with wider arms (4 px in texture terms).
   case steve
@@ -36,45 +23,38 @@ public enum PlayerModel: String, CaseIterable {
     }
   }
 
-  /// Arm box dimensions for the model (width, height, length).
-  var armDimensions: BoxDimensions {
+  /// Arm box size (width, height, depth)
+  var armSize: SIMD3<Float> {
     switch self {
-    case .steve: return BoxDimensions(width: 4.0, height: 12.0, length: 4.0)
-    case .alex:  return BoxDimensions(width: 3.0, height: 12.0, length: 4.0)
+    case .steve: return SIMD3(4, 12, 4)
+    case .alex:  return SIMD3(3, 12, 4)
     }
   }
 
-  /// Arm sleeve overlay box dimensions (width, height, length).
-  var armSleeveDimensions: BoxDimensions {
+  /// Arm sleeve overlay box size
+  var armSleeveSize: SIMD3<Float> {
     switch self {
-    case .steve: return BoxDimensions(width: 4.5, height: 12.5, length: 4.5)
-    case .alex:  return BoxDimensions(width: 3.5, height: 12.5, length: 4.5)
+    case .steve: return SIMD3(4.5, 12.5, 4.5)
+    case .alex:  return SIMD3(3.5, 12.5, 4.5)
     }
   }
 
-  /// Local positions for left and right arm attachment points.
-  var armPositions: (left: SCNVector3, right: SCNVector3) {
+  /// Arm attachment points (the arm's vertical center; the shoulder is half an arm higher)
+  var armPositions: (left: SIMD3<Float>, right: SIMD3<Float>) {
     switch self {
-    case .steve: return (SCNVector3(  6, 6, 0), SCNVector3(  -6, 6, 0))
-    case .alex:  return (SCNVector3(5.5, 6, 0), SCNVector3(-5.5, 6, 0))
+    case .steve: return (SIMD3(6, 6, 0), SIMD3(-6, 6, 0))
+    case .alex:  return (SIMD3(5.5, 6, 0), SIMD3(-5.5, 6, 0))
     }
   }
 
-  /// Leg box dimensions for the model (width, height, length).
-  /// Same for all player models.
-  var legDimensions: BoxDimensions {
-    BoxDimensions(width: 4.0, height: 12.0, length: 4.0)
-  }
+  /// Leg box size, the same for all models
+  var legSize: SIMD3<Float> { SIMD3(4, 12, 4) }
 
-  /// Leg sleeve overlay box dimensions (width, height, length).
-  /// Same for all player models.
-  var legSleeveDimensions: BoxDimensions {
-    BoxDimensions(width: 4.5, height: 12.5, length: 4.5)
-  }
+  /// Leg sleeve overlay box size, the same for all models
+  var legSleeveSize: SIMD3<Float> { SIMD3(4.5, 12.5, 4.5) }
 
-  /// Local positions for left and right leg attachment points.
-  /// Same for all player models.
-  var legPositions: (left: SCNVector3, right: SCNVector3) {
-    (SCNVector3(2, 0, 0), SCNVector3(-2, 0, 0))
+  /// Hip attachment points, the same for all models
+  var legPositions: (left: SIMD3<Float>, right: SIMD3<Float>) {
+    (SIMD3(2, 0, 0), SIMD3(-2, 0, 0))
   }
 }

@@ -123,7 +123,7 @@ enum SkinPose {
     switch bone {
     case .head:
       // Turn around the neck, not the middle of the head
-      let neck = position - SIMD3(0, Float(CharacterDimensions.headSize) / 2, 0)
+      let neck = position - SIMD3(0, CharacterDimensions.headSize / 2, 0)
       local = translation(neck) * rotationZYX(idle(.head, at: idleTime).rotation) * translation(-neck) * local
     case .rightArm, .leftArm:
       // Arms already pivot at the shoulder
@@ -154,11 +154,6 @@ enum SkinPose {
     let k = Float(ease(t / capeSegments[index]))
     let xz = from + (to - from) * k
     return SIMD3(xz.x, 0, xz.y)
-  }
-
-  /// World transform of the character root
-  static func root(rig: SkinRig, extra: simd_float4x4 = matrix_identity_float4x4) -> simd_float4x4 {
-    rig.rootPlacement * extra
   }
 
   // MARK: Matrices

@@ -53,28 +53,6 @@ final class CharacterLayerView: NSView {
     didSet { withoutActions { hostLayer.backgroundColor = backgroundColor.cgColor } }
   }
 
-  /// Bake shadows (disable for quick previews)
-  var shadowsEnabled = true
-
-  /// Extra rotation of the whole character (tests / previews), SceneKit euler order
-  var characterTilt = SIMD3<Float>(0, 0, 0) {
-    didSet {
-      guard characterTilt != oldValue, let model else { return }
-      withoutActions { rootLayer.transform = CATransform3D(model.rig.rootPlacement * SkinPose.rotation(euler: characterTilt)) }
-      occlusionCache.removeAll()
-      rebake()
-    }
-  }
-
-  /// True while shadows are being computed in the background
-  private(set) var isBaking = false
-
-  var debugFaceCount: Int { faceLayers.count }
-  var debugCulling = true
-  var debugCulledCount: Int { visibility.filter { $0?.contains(false) ?? false }.count }
-  var debugIdleBegin: CFTimeInterval { idleBegin }
-  var debugCapeBegin: CFTimeInterval { capeBegin }
-
   // MARK: Camera
 
   private var camera = SkinCamera(position: SIMD3(0, 6, 35), target: SIMD3(0, 6, 0), fieldOfView: .pi / 3)
@@ -173,25 +151,6 @@ final class CharacterLayerView: NSView {
     rebake()
   }
 
-  func clear() {
-    bakeGeneration += 1
-    isBaking = false
-    inertiaTimer?.invalidate()
-    inertiaTimer = nil
-    relightWorkItem?.cancel()
-    model = nil
-    baker = nil
-    occlusionCache.removeAll()
-    withoutActions {
-      faceLayers.forEach { $0.base.removeFromSuperlayer() }
-      boneLayers.values.forEach { $0.removeFromSuperlayer() }
-    }
-    faceLayers = []
-    boneLayers = [:]
-    visibilityPlans = []
-    visibility = []
-  }
-
   // MARK: Layer construction
 
   private func buildLayers() {
@@ -202,7 +161,7 @@ final class CharacterLayerView: NSView {
       boneLayers = [:]
       guard let model else { return }
 
-      rootLayer.transform = CATransform3D(model.rig.rootPlacement * SkinPose.rotation(euler: characterTilt))
+      rootLayer.transform = CATransform3D(model.rig.rootPlacement)
       for bone in SkinBone.allCases where model.bones.contains(bone) {
         let layer = CATransformLayer()
         layer.actions = Self.noActions
@@ -338,7 +297,6 @@ final class CharacterLayerView: NSView {
   ///   (the whole bake takes ~10-60 ms in release builds).
   private func rebake(synchronous: Bool = false) {
     guard let baker else { return }
-    baker.tilt = SkinPose.rotation(euler: characterTilt)
     bakeGeneration += 1
     let generation = bakeGeneration
     let plans = plans()
@@ -346,7 +304,7 @@ final class CharacterLayerView: NSView {
     updateVisibility()
     let eye = self.eye
     let cache = occlusionCache
-    let shadows = shadowsEnabled && baker.shadowStrength > 0
+    let shadows = baker.shadowStrength > 0
     let needsShadowWork = shadows && plans.contains { cache[$0.signature] == nil }
 
     /// Lighting of every plan, baking the shadows that aren't cached yet
@@ -364,7 +322,6 @@ final class CharacterLayerView: NSView {
     }
 
     guard needsShadowWork, !synchronous else {
-      isBaking = false
       let result = bake()
       occlusionCache.merge(result.occlusions) { new, _ in new }
       apply(plans: plans, appearances: result.appearances)
@@ -375,12 +332,10 @@ final class CharacterLayerView: NSView {
     apply(plans: plans, appearances: plans.enumerated().map { i, plan in
       SkinLayerBake.appearances(plan: plan, planIndex: i, baker: baker, occlusion: cache[plan.signature], eye: eye)
     })
-    isBaking = true
     bakeQueue.async { [weak self] in
       let result = bake()
       DispatchQueue.main.async {
         guard let self, generation == self.bakeGeneration else { return }
-        self.isBaking = false
         self.occlusionCache.merge(result.occlusions) { new, _ in new }
         self.apply(plans: plans, appearances: result.appearances)
       }
@@ -522,7 +477,7 @@ final class CharacterLayerView: NSView {
         for index in plan.faces {
           let face = baker.model.faces[index]
           var pattern: [Bool]?
-          if debugCulling, !face.doubleSided {
+          if !face.doubleSided {
             let facing = plan.poses.map { baker.facing(face, pose: $0, eye: eye) > 0 }
             // Shown if it faces the eye at this sample or a neighbouring one: never opens a gap
             pattern = (0..<count).map { k in
