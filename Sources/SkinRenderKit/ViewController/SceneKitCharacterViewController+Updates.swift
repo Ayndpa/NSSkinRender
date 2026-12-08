@@ -12,6 +12,7 @@ extension SceneKitCharacterViewController {
       // Skip if path unchanged
       guard skinTexturePath != path else { return }
       self.skinTexturePath = path
+      skinFingerprint = nil
       loadTexture()
       if skinImage != nil {
         updateSkinGeometry()
@@ -21,6 +22,10 @@ extension SceneKitCharacterViewController {
 
     if let image = image {
       // No longer short-circuit only through instance equality; allow external code to reuse the same NSImage instance but update its content
+      // SwiftUI calls this on every view update: skip bitmaps identical to the current one
+      let fingerprint = Self.fingerprint(of: image)
+      if fingerprint != nil, fingerprint == skinFingerprint, skinImage != nil, skinTexturePath == nil { return }
+      skinFingerprint = fingerprint
       self.skinImage = image
       self.skinTexturePath = nil
       updateSkinGeometry()
@@ -34,6 +39,7 @@ extension SceneKitCharacterViewController {
         return
       }
       self.capeTexturePath = path
+      capeFingerprint = nil
       loadCapeTexture(from: path)
       // Update cape geometry only when image is successfully loaded
       if capeImage != nil {
@@ -44,6 +50,10 @@ extension SceneKitCharacterViewController {
 
     if let image = image {
       // Allow the same instance to be passed again to support in-place modification of NSImage content
+      // Skip bitmaps identical to the current one
+      let fingerprint = Self.fingerprint(of: image)
+      if fingerprint != nil, fingerprint == capeFingerprint, capeImage != nil, capeTexturePath == nil { return }
+      capeFingerprint = fingerprint
       self.capeImage = image
       self.capeTexturePath = nil
       updateCapeGeometry()
@@ -62,7 +72,7 @@ extension SceneKitCharacterViewController {
     // Skip if color unchanged
     guard backgroundColor != color else { return }
     self.backgroundColor = color
-    scnView?.backgroundColor = color
+    layerView?.backgroundColor = color
   }
 
   public func updateCapeTexture(path: String) {
@@ -80,6 +90,7 @@ extension SceneKitCharacterViewController {
     }
     self.capeImage = nil
     self.capeTexturePath = nil
+    capeFingerprint = nil
     removeCapeGeometry()
   }
 
@@ -103,6 +114,7 @@ extension SceneKitCharacterViewController {
 
   public func toggleCapeAnimation(_ enabled: Bool) {
     animationController.toggleCapeAnimation(enabled)
+    refreshAnimations()
   }
 
   /// Update or create cape geometry based on current `capeImage` without rebuilding the entire character
@@ -125,6 +137,7 @@ extension SceneKitCharacterViewController {
       // If cape animation is enabled, refresh the animation once
       animationController.refreshCapeSwayAnimation()
     }
+    refreshLayers()
   }
 
   /// Remove cape geometry without rebuilding the entire character
@@ -141,6 +154,7 @@ extension SceneKitCharacterViewController {
     // Clear node references to prevent animation controller from holding old nodes
     nodes.clearCape()
     animationController.toggleCapeAnimation(false)
+    refreshLayers()
   }
 
   /// Only refresh materials based on current `skinImage` without rebuilding the entire character node
@@ -182,5 +196,21 @@ extension SceneKitCharacterViewController {
       skinImage: image,
       playerModel: playerModel
     )
+    refreshLayers()
+  }
+
+  /// FNV-1a over the image's bitmap, nil if it cannot be read
+  static func fingerprint(of image: NSImage) -> UInt64? {
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+          let data = cg.dataProvider?.data,
+          let bytes = CFDataGetBytePtr(data)
+    else { return nil }
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    hash = (hash ^ UInt64(cg.width)) &* 0x100_0000_01b3
+    hash = (hash ^ UInt64(cg.height)) &* 0x100_0000_01b3
+    for i in 0..<CFDataGetLength(data) {
+      hash = (hash ^ UInt64(bytes[i])) &* 0x100_0000_01b3
+    }
+    return hash
   }
 }

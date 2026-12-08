@@ -9,17 +9,13 @@ import SceneKit
 extension SceneKitCharacterViewController {
 
   func setupScene() {
+    // The scene only holds the character model, camera and lights; SceneKit never renders it.
+    // CharacterLayerView draws the character with Core Animation.
     scene = SCNScene()
-    scnView.scene = scene
-    scnView.allowsCameraControl = true
-    scnView.backgroundColor = backgroundColor
-    scnView.showsStatistics = debugMode
+    layerView.backgroundColor = backgroundColor
 
-    // Back face textures with reusable MTLTextures on the view's own GPU
-    materialFactory.textureDevice = scnView.device
-    
-    // Enable antialiasing and optimize rendering quality
-    scnView.antialiasingMode = .multisampling4X
+    // No Metal device: face textures stay plain CGImages
+    materialFactory.textureDevice = nil
   }
 
   func setupCamera() {
@@ -151,7 +147,7 @@ extension SceneKitCharacterViewController {
       action: #selector(handleRightClick(_:))
     )
     rightClickGesture.buttonMask = 0x2
-    scnView.addGestureRecognizer(rightClickGesture)
+    layerView.addGestureRecognizer(rightClickGesture)
   }
 
   /// Recursively enable shadow casting for a node and all its children

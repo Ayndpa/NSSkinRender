@@ -9,8 +9,14 @@ import SceneKit
 
 public class SceneKitCharacterViewController: NSViewController {
 
-  var scnView: SCNView!
+  /// Core Animation view that draws the character (no Metal / SCNView)
+  var layerView: CharacterLayerView!
+  /// SceneKit scene used only as the character model (geometry, materials, lights)
   var scene: SCNScene!
+
+  /// Fingerprints of the last applied skin / cape bitmaps, to skip redundant SwiftUI updates
+  var skinFingerprint: UInt64?
+  var capeFingerprint: UInt64?
 
   /// Shared texture cache for optimizing cropping and transparency detection
   private let sharedTextureCache = TextureCache()
@@ -130,17 +136,20 @@ public class SceneKitCharacterViewController: NSViewController {
   }
 
   public override func loadView() {
-    scnView = CharacterSCNView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-    self.view = scnView
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    layerView = CharacterLayerView(frame: container.bounds)
+    layerView.autoresizingMask = [.width, .height]
+    container.addSubview(layerView)
+    self.view = container
   }
 
   public override func viewDidLoad() {
     super.viewDidLoad()
 
     setupScene()
-    rebuildCharacter()
     setupCamera()
     setupLighting()
+    rebuildCharacter()
     setupUI()
     setupGestureRecognizers()
   }
@@ -173,6 +182,7 @@ public class SceneKitCharacterViewController: NSViewController {
 
     guard let skinImage = skinImage else {
       characterNodes = nil
+      refreshLayers()
       return
     }
 
@@ -199,6 +209,34 @@ public class SceneKitCharacterViewController: NSViewController {
 
     // Enable shadow casting for character
     enableShadowCasting(for: nodes.root)
+
+    refreshLayers()
+  }
+
+  /// Currently running animations, read from the SceneKit rig's actions
+  var animationState: SkinAnimationState {
+    guard let nodes = characterNodes else { return SkinAnimationState() }
+    var state = SkinAnimationState()
+    state.walking = animationController.walkingEnabled
+    if let pivot = nodes.capePivot, !pivot.isHidden {
+      state.capeSway = pivot.action(forKey: "capeSwayAnimation") != nil
+    }
+    return state
+  }
+
+  /// Re-read the rig (geometry, textures, visibility) and redraw it
+  func refreshLayers() {
+    guard let layerView else { return }
+    guard let nodes = characterNodes, let scene else {
+      layerView.display(model: nil, state: SkinAnimationState())
+      return
+    }
+    layerView.display(model: SkinLayerModelBuilder.build(nodes: nodes, scene: scene), state: animationState)
+  }
+
+  /// Pick up animation changes (walking, cape sway)
+  func refreshAnimations() {
+    layerView?.update(state: animationState)
   }
   
   /// Recursively clean up node resources (geometry, materials, textures)
@@ -241,9 +279,10 @@ public class SceneKitCharacterViewController: NSViewController {
     // Release reusable face textures
     materialFactory.releaseTextures()
     
-    // Clear SceneKit view resources to release GPU memory
-    scnView?.scene = nil
-    scnView?.delegate = nil
+    // Drop the layer tree
+    layerView?.clear()
+    skinFingerprint = nil
+    capeFingerprint = nil
     
     // Clear scene reference
     scene = nil
