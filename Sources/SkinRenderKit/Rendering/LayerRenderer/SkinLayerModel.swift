@@ -71,7 +71,7 @@ struct SkinLight {
 
 /// Rest pose of the rig
 struct SkinRig {
-  /// Root placement in world space (translation × uniform scale), without its spin
+  /// Root placement in world space (translation × uniform scale)
   var rootPlacement: simd_float4x4
   var restPosition: [SkinBone: SIMD3<Float>] = [:]
   var restEuler: [SkinBone: SIMD3<Float>] = [:]

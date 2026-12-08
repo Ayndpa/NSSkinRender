@@ -48,8 +48,8 @@ final class SkinLightingBaker {
   /// Extra rotation of the whole character (see CharacterLayerView.characterTilt)
   var tilt = matrix_identity_float4x4
 
-  func sample(state: SkinAnimationState, yaw: Float, walkTime: Double?, capeTime: Double?) -> SkinPoseSample {
-    let root = SkinPose.root(rig: model.rig, yaw: yaw, extra: tilt)
+  func sample(state: SkinAnimationState, walkTime: Double?, capeTime: Double?) -> SkinPoseSample {
+    let root = SkinPose.root(rig: model.rig, extra: tilt)
     var world: [SkinBone: simd_float4x4] = [:]
     for bone in model.bones {
       world[bone] = root * SkinPose.local(bone, rig: model.rig, state: state, walkTime: walkTime, capeTime: capeTime)
@@ -58,7 +58,6 @@ final class SkinLightingBaker {
   }
 
   // MARK: Lighting
-
 
   /// Positive when the front side of the face points at the eye
   func facing(_ face: SkinFace, pose: SkinPoseSample, eye: SIMD3<Float>) -> Float {
@@ -232,7 +231,7 @@ final class SkinLightingBaker {
   /// Occlusion of the shadow light for every face at one pose.
   /// Textured faces get a (maskScale·w × maskScale·h) grid, row 0 at the top; others one value.
   /// Faces turned away from the light return nil (their self shadow already covers them).
-  func occlusion(pose: SkinPoseSample, faces indices: [Int], maskScale: Int = SkinLightingBaker.maskScale) -> [Int: [Float]] {
+  func occlusion(pose: SkinPoseSample, faces indices: [Int]) -> [Int: [Float]] {
     guard let shadowLight, let caster = rayCaster(for: pose) else { return [:] }
     var result: [Int: [Float]] = [:]
     for index in indices {
@@ -249,7 +248,7 @@ final class SkinLightingBaker {
       }
 
       if let texture = face.texture {
-        let s = maskScale
+        let s = Self.maskScale
         let w = texture.width * s, h = texture.height * s
         var values = [Float](repeating: 0, count: w * h)
         var any = false

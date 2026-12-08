@@ -20,10 +20,6 @@ struct SkinBakePlan {
   var faces: [Int]
   /// Identifies the poses, for reusing shadow results
   var signature: String
-  /// Shadow mask pixels per texel
-  var maskScale = SkinLightingBaker.maskScale
-  /// Cast shadows at every `occlusionStride`-th sample only; the others reuse the nearest one
-  var occlusionStride = 1
 }
 
 /// What one face layer shows
@@ -53,19 +49,15 @@ enum SkinLayerBake {
 
   /// Shadow occlusion for every sample of a plan (expensive: ray casting)
   static func occlusion(plan: SkinBakePlan, baker: SkinLightingBaker) -> SkinOcclusion {
-    let count = plan.poses.count
-    let stride = max(1, plan.occlusionStride)
-    let cast = Array(Swift.stride(from: 0, to: count, by: stride))
-    var computed = [[Int: [Float]]](repeating: [:], count: cast.count)
+    var result = SkinOcclusion(repeating: [:], count: plan.poses.count)
     let lock = NSLock()
-    DispatchQueue.concurrentPerform(iterations: cast.count) { i in
-      let value = baker.occlusion(pose: plan.poses[cast[i]], faces: plan.faces, maskScale: plan.maskScale)
+    DispatchQueue.concurrentPerform(iterations: plan.poses.count) { k in
+      let value = baker.occlusion(pose: plan.poses[k], faces: plan.faces)
       lock.lock()
-      computed[i] = value
+      result[k] = value
       lock.unlock()
     }
-    // Nearest cast sample (ties go to the earlier one)
-    return (0..<count).map { k in computed[min(cast.count - 1, (k + stride / 2 - (stride % 2 == 0 ? 1 : 0)) / stride)] }
+    return result
   }
 
   /// Appearance of every face of a plan
@@ -104,7 +96,7 @@ enum SkinLayerBake {
           }
         }
         result[index] = textured(face: face, texture: texture, lights: lights, texelLights: texelLights,
-                                 occlusion: occ, strength: strength, maskScale: plan.maskScale, plan: planIndex)
+                                 occlusion: occ, strength: strength, plan: planIndex)
         continue
       }
 
@@ -132,7 +124,6 @@ enum SkinLayerBake {
     texelLights: ((Int) -> [SkinFaceLight])?,
     occlusion: [[Float]?],
     strength: Float,
-    maskScale: Int,
     plan: Int
   ) -> SkinFaceAppearance {
     let samples = lights.count
@@ -172,7 +163,7 @@ enum SkinLayerBake {
     // Shadow masks: extra darkening on top of the face's own self shadow
     var shadow: [CGImage]?
     if occlusion.contains(where: { $0 != nil }) {
-      let s = maskScale
+      let s = SkinLightingBaker.maskScale
       let mw = w * s, mh = h * s
       var images: [CGImage] = []
       var previous: (values: [Float]?, own: Float, image: CGImage)?

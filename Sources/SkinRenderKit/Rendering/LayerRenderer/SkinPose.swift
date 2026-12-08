@@ -13,8 +13,6 @@ import simd
 struct SkinAnimationState: Equatable {
   var walking: Bool = false
   var capeSway: Bool = false
-  /// Seconds per turn; 0 = no rotation
-  var rotationDuration: TimeInterval = 0
 }
 
 enum SkinPose {
@@ -113,9 +111,9 @@ enum SkinPose {
     return SIMD3(xz.x, 0, xz.y)
   }
 
-  /// World transform of the character root for a given spin angle
-  static func root(rig: SkinRig, yaw: Float, extra: simd_float4x4 = matrix_identity_float4x4) -> simd_float4x4 {
-    rig.rootPlacement * extra * rotation(euler: SIMD3(0, yaw, 0))
+  /// World transform of the character root
+  static func root(rig: SkinRig, extra: simd_float4x4 = matrix_identity_float4x4) -> simd_float4x4 {
+    rig.rootPlacement * extra
   }
 
   // MARK: Matrices

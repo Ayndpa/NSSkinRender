@@ -23,8 +23,6 @@ final class CharacterLayerView: NSView {
   private let cameraLayer = CATransformLayer()
   /// Character placement (translation × scale)
   private let rootLayer = CATransformLayer()
-  /// Character spin (rotation animation)
-  private let spinLayer = CATransformLayer()
   private var boneLayers: [SkinBone: CATransformLayer] = [:]
 
   private final class FaceLayers {
@@ -50,9 +48,6 @@ final class CharacterLayerView: NSView {
   /// Media time origins of the running loops
   private var walkBegin: CFTimeInterval = 0
   private var capeBegin: CFTimeInterval = 0
-  private var spinBegin: CFTimeInterval = 0
-  /// Character yaw while it is not spinning
-  private var restingYaw: Float = 0
 
   var backgroundColor: NSColor = .clear {
     didSet { withoutActions { hostLayer.backgroundColor = backgroundColor.cgColor } }
@@ -76,19 +71,9 @@ final class CharacterLayerView: NSView {
 
   var debugFaceCount: Int { faceLayers.count }
   var debugCulling = true
-  /// Keep baking lighting windows without a window (offscreen tests)
-  var debugBakeOffscreen = false {
-    didSet {
-      guard debugBakeOffscreen, windowsPaused else { return }
-      let faces = windowFaces
-      stopWindows()
-      startWindows(faces: faces)
-    }
-  }
   var debugCulledCount: Int { visibility.filter { $0?.contains(false) ?? false }.count }
   var debugWalkBegin: CFTimeInterval { walkBegin }
   var debugCapeBegin: CFTimeInterval { capeBegin }
-  var debugSpinBegin: CFTimeInterval { spinBegin }
 
   // MARK: Camera
 
@@ -105,20 +90,6 @@ final class CharacterLayerView: NSView {
   private var velocity = SIMD2<Float>(0, 0)
   private var inertiaTimer: Timer?
   private var relightWorkItem: DispatchWorkItem?
-
-  // MARK: Rolling windows
-
-  /// Faces whose lighting is baked in short windows of real time: limbs (walking) and cape
-  /// (swaying) while the character also spins. Two periodic motions with unrelated periods
-  /// never repeat, so no loop can hold their lighting; instead each window covers the next
-  /// stretch of time exactly, is baked one window ahead and handed to the render server.
-  private var windowFaces: [Int] = []
-  private var windowTimer: Timer?
-  private var windowOrigin: CFTimeInterval = 0
-  /// Highest window index baked (or being baked)
-  private var windowBaked = -1
-  private var windowGeneration = 0
-  private var windowsPaused = false
 
   // MARK: Init
 
@@ -138,8 +109,7 @@ final class CharacterLayerView: NSView {
     hostLayer.addSublayer(stageLayer)
     stageLayer.addSublayer(cameraLayer)
     cameraLayer.addSublayer(rootLayer)
-    rootLayer.addSublayer(spinLayer)
-    for layer in [hostLayer, stageLayer, cameraLayer, rootLayer, spinLayer] as [CALayer] {
+    for layer in [hostLayer, stageLayer, cameraLayer, rootLayer] as [CALayer] {
       layer.actions = Self.noActions
     }
     // Layer-hosting view: we own the layer tree
@@ -204,7 +174,6 @@ final class CharacterLayerView: NSView {
   }
 
   func clear() {
-    stopWindows()
     bakeGeneration += 1
     isBaking = false
     inertiaTimer?.invalidate()
@@ -216,7 +185,6 @@ final class CharacterLayerView: NSView {
     withoutActions {
       faceLayers.forEach { $0.base.removeFromSuperlayer() }
       boneLayers.values.forEach { $0.removeFromSuperlayer() }
-      spinLayer.removeAllAnimations()
     }
     faceLayers = []
     boneLayers = [:]
@@ -239,7 +207,7 @@ final class CharacterLayerView: NSView {
         let layer = CATransformLayer()
         layer.actions = Self.noActions
         layer.transform = CATransform3D(SkinPose.local(bone, rig: model.rig, state: SkinAnimationState(), walkTime: nil, capeTime: nil))
-        spinLayer.addSublayer(layer)
+        rootLayer.addSublayer(layer)
         boneLayers[bone] = layer
       }
 
@@ -282,34 +250,8 @@ final class CharacterLayerView: NSView {
     if new.walking && !old.walking { walkBegin = now }
     if new.capeSway && !old.capeSway { capeBegin = now }
 
-    // Keep the current spin angle when rotation stops, starts or changes speed
-    let currentYaw = yaw(at: now, state: old)
-    if new.rotationDuration > 0 {
-      if new.rotationDuration != old.rotationDuration || old.rotationDuration <= 0 {
-        spinBegin = now - Double(currentYaw / (2 * .pi)) * new.rotationDuration
-      }
-    } else {
-      restingYaw = currentYaw
-    }
-
     guard let model else { return }
     withoutActions {
-      // Spin
-      spinLayer.removeAnimation(forKey: "spin")
-      if new.rotationDuration > 0 {
-        let spin = CABasicAnimation(keyPath: "transform.rotation.y")
-        spin.fromValue = 0
-        spin.toValue = 2 * Double.pi
-        spin.duration = new.rotationDuration
-        spin.repeatCount = .infinity
-        spin.beginTime = spinBegin
-        spin.isRemovedOnCompletion = false
-        spinLayer.add(spin, forKey: "spin")
-      } else {
-        spinLayer.transform = CATransform3DMakeRotation(CGFloat(restingYaw), 0, 1, 0)
-      }
-
-      // Bones
       for (bone, layer) in boneLayers {
         let isLimb = bone != .body && bone != .cape
         let loops = isLimb ? new.walking : new.capeSway
@@ -347,60 +289,36 @@ final class CharacterLayerView: NSView {
     }
   }
 
-  private func yaw(at time: CFTimeInterval, state: SkinAnimationState) -> Float {
-    guard state.rotationDuration > 0 else { return restingYaw }
-    let turns = (time - spinBegin) / state.rotationDuration
-    return Float((turns - floor(turns)) * 2 * Double.pi)
-  }
-
   // MARK: Lighting
 
   /// Sample plans for the current animation state
-  private func plans(excluding moving: Set<Int>) -> [SkinBakePlan] {
+  private func plans() -> [SkinBakePlan] {
     guard let model, let baker else { return [] }
     var bodyFaces: [Int] = [], capeFaces: [Int] = []
-    for (i, face) in model.faces.enumerated() where !moving.contains(i) {
+    for (i, face) in model.faces.enumerated() {
       if face.bone == .cape { capeFaces.append(i) } else { bodyFaces.append(i) }
     }
     let s = state
 
     func plan(faces: [Int], cape: Bool) -> SkinBakePlan {
-      if s.rotationDuration > 0 {
-        // Lighting follows the spin (moving limbs / cape are baked in rolling windows)
-        let count = 72
-        let poses = (0..<count).map { k in
-          baker.sample(state: s, yaw: 2 * .pi * Float(k) / Float(count), walkTime: nil, capeTime: nil)
-        }
-        return SkinBakePlan(duration: s.rotationDuration, beginTime: spinBegin, poses: poses, faces: faces,
-                            signature: "spin\(count)")
-      }
       if cape ? s.capeSway : s.walking {
         let duration = cape ? SkinPose.capeCycle : SkinPose.walkCycle
         let count = cape ? 28 : 16
         let poses = (0..<count).map { k in
           let t = duration * Double(k) / Double(count)
-          return baker.sample(state: s, yaw: restingYaw, walkTime: cape ? nil : t, capeTime: cape ? t : nil)
+          return baker.sample(state: s, walkTime: cape ? nil : t, capeTime: cape ? t : nil)
         }
         return SkinBakePlan(duration: duration, beginTime: cape ? capeBegin : walkBegin, poses: poses, faces: faces,
-                            signature: "\(cape ? "cape" : "walk")\(count)-\(s.walking)-\(restingYaw)")
+                            signature: "\(cape ? "cape" : "walk")\(count)-\(s.walking)")
       }
-      let pose = baker.sample(state: s, yaw: restingYaw, walkTime: nil, capeTime: nil)
-      return SkinBakePlan(duration: 0, beginTime: 0, poses: [pose], faces: faces, signature: "rest-\(restingYaw)")
+      let pose = baker.sample(state: s, walkTime: nil, capeTime: nil)
+      return SkinBakePlan(duration: 0, beginTime: 0, poses: [pose], faces: faces, signature: "rest")
     }
 
     var result: [SkinBakePlan] = []
     if !bodyFaces.isEmpty { result.append(plan(faces: bodyFaces, cape: false)) }
     if !capeFaces.isEmpty { result.append(plan(faces: capeFaces, cape: true)) }
     return result
-  }
-
-  /// Faces that move relative to the spinning body: their lighting needs rolling windows
-  private func movingFaces() -> [Int] {
-    guard let model, state.rotationDuration > 0 else { return [] }
-    return model.faces.indices.filter { i in
-      let bone = model.faces[i].bone
-      return bone == .cape ? state.capeSway : (state.walking && bone != .body && bone != .head)
-    }
   }
 
   private var eye: SIMD3<Float> {
@@ -414,12 +332,9 @@ final class CharacterLayerView: NSView {
     baker.tilt = SkinPose.rotation(euler: characterTilt)
     bakeGeneration += 1
     let generation = bakeGeneration
-    stopWindows()
-    let moving = movingFaces()
-    let plans = plans(excluding: Set(moving))
+    let plans = plans()
     visibilityPlans = plans
     updateVisibility()
-    startWindows(faces: moving)
     let eye = self.eye
     let cache = occlusionCache
     let shadows = shadowsEnabled && baker.shadowStrength > 0
@@ -529,205 +444,6 @@ final class CharacterLayerView: NSView {
     }
   }
 
-  // MARK: Rolling windows
-
-  /// Window length and samples per window (longer windows: fewer wake-ups and commits)
-  private var windowShape: (length: Double, samples: Int) {
-    state.walking ? (2 * SkinPose.walkCycle, 24) : (2.0, 16)
-  }
-
-  private func startWindows(faces: [Int]) {
-    guard !faces.isEmpty, baker != nil else { return }
-    windowFaces = faces
-    windowGeneration += 1
-    // Their culling comes with each window
-    withoutActions {
-      for index in faces where index < faceLayers.count {
-        faceLayers[index].base.removeAnimation(forKey: "cull")
-        faceLayers[index].base.removeAnimation(forKey: "light")
-        faceLayers[index].shadow?.removeAnimation(forKey: "light")
-        faceLayers[index].base.isHidden = false
-        if index < visibility.count { visibility[index] = nil }
-      }
-    }
-    windowOrigin = CACurrentMediaTime()
-    windowsPaused = false
-    // Window 0 right away without shadows so the faces are lit at once; then the real ones
-    bakeWindow(0, shadows: false, synchronous: true)
-    windowBaked = -1
-    scheduleWindows()
-    let timer = Timer(timeInterval: windowShape.length / 2, repeats: true) { [weak self] _ in self?.scheduleWindows() }
-    RunLoop.main.add(timer, forMode: .common)
-    windowTimer = timer
-  }
-
-  private func stopWindows() {
-    windowTimer?.invalidate()
-    windowTimer = nil
-    windowGeneration += 1
-    windowsPaused = false
-    withoutActions {
-      for index in windowFaces where index < faceLayers.count {
-        for key in ["w0", "w1", "c0", "c1"] {
-          faceLayers[index].base.removeAnimation(forKey: key)
-          faceLayers[index].shadow?.removeAnimation(forKey: key)
-        }
-      }
-    }
-    windowFaces = []
-  }
-
-  /// Keep the current window and the next one baked
-  private func scheduleWindows() {
-    guard !windowFaces.isEmpty else { return }
-    // Nobody is looking: stop waking up until the view is back on screen
-    guard window != nil || debugBakeOffscreen else {
-      windowTimer?.invalidate()
-      windowTimer = nil
-      windowsPaused = true
-      return
-    }
-    let current = Int(floor((CACurrentMediaTime() - windowOrigin) / windowShape.length))
-    var index = max(windowBaked + 1, current)
-    while index <= current + 1 {
-      bakeWindow(index, shadows: shadowsEnabled, synchronous: false)
-      windowBaked = index
-      index += 1
-    }
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    if window != nil, windowsPaused {
-      let faces = windowFaces
-      stopWindows()
-      startWindows(faces: faces)
-    }
-  }
-
-  private func bakeWindow(_ index: Int, shadows: Bool, synchronous: Bool) {
-    guard let baker else { return }
-    let (length, samples) = windowShape
-    let start = windowOrigin + Double(index) * length
-    let s = state
-    let poses = (0...samples).map { k -> SkinPoseSample in
-      let t = start + length * Double(k) / Double(samples)
-      return baker.sample(state: s, yaw: yaw(at: t, state: s),
-                          walkTime: s.walking ? t - walkBegin : nil,
-                          capeTime: s.capeSway ? t - capeBegin : nil)
-    }
-    var plan = SkinBakePlan(duration: length, beginTime: start, poses: poses, faces: windowFaces,
-                            signature: "window\(index)")
-    // These faces are in motion: coarser shadows (one mask pixel per texel, cast at every other
-    // sample) keep the rolling bake cheap (about 3% of one core while spinning and walking)
-    plan.maskScale = 1
-    plan.occlusionStride = 2
-    let eye = self.eye
-    let generation = windowGeneration
-    let culling = debugCulling
-    let shadows = shadows && baker.shadowStrength > 0
-
-    let work = { () -> (looks: [Int: SkinFaceAppearance], shown: [Int: [Bool]]) in
-      let occlusion = shadows ? SkinLayerBake.occlusion(plan: plan, baker: baker) : nil
-      let looks = SkinLayerBake.appearances(plan: plan, planIndex: 0, baker: baker, occlusion: occlusion, eye: eye)
-      var shown: [Int: [Bool]] = [:]
-      if culling {
-        for index in plan.faces where !baker.model.faces[index].doubleSided {
-          let face = baker.model.faces[index]
-          let facing = plan.poses.map { baker.facing(face, pose: $0, eye: eye) > 0 }
-          let n = facing.count
-          shown[index] = (0..<n).map { k in facing[k] || (k > 0 && facing[k - 1]) || (k + 1 < n && facing[k + 1]) }
-        }
-      }
-      return (looks, shown)
-    }
-    if synchronous {
-      let result = work()
-      applyWindow(index, plan: plan, looks: result.looks, shown: result.shown)
-    } else {
-      bakeQueue.async { [weak self] in
-        let result = work()
-        DispatchQueue.main.async {
-          guard let self, generation == self.windowGeneration else { return }
-          self.applyWindow(index, plan: plan, looks: result.looks, shown: result.shown)
-        }
-      }
-    }
-  }
-
-  private static let clearImage: CGImage = {
-    var pixel = [UInt8](repeating: 0, count: 4)
-    return SkinLayerBake.makeImage(&pixel, 1, 1)
-  }()
-
-  /// Hand one window to the render server. Windows alternate between two animation keys: the
-  /// next one waits for its begin time while the current one plays, then takes over.
-  private func applyWindow(_ index: Int, plan: SkinBakePlan, looks: [Int: SkinFaceAppearance], shown: [Int: [Bool]]) {
-    let key = "w\(index % 2)", cullKey = "c\(index % 2)"
-    func keyframes(_ keyPath: String, _ values: [Any], discrete: Bool = false) -> CAKeyframeAnimation {
-      let n = Double(values.count - 1)
-      let animation = CAKeyframeAnimation(keyPath: keyPath)
-      animation.values = values
-      if discrete {
-        // Each value shown from half a step before its sample time to half a step after
-        animation.keyTimes = [0] + (0..<(values.count - 1)).map { NSNumber(value: (Double($0) + 0.5) / n) } + [1]
-        animation.calculationMode = .discrete
-      } else {
-        animation.keyTimes = (0..<values.count).map { NSNumber(value: Double($0) / n) }
-        animation.calculationMode = .linear
-      }
-      animation.beginTime = plan.beginTime
-      animation.duration = plan.duration
-      // Hold the last value until the next window starts (never fill backwards: a window
-      // waiting for its turn must not cover the one playing)
-      animation.fillMode = .forwards
-      animation.isRemovedOnCompletion = false
-      return animation
-    }
-    let count = plan.poses.count
-    withoutActions {
-      for (face, look) in looks where face < faceLayers.count {
-        let layers = faceLayers[face]
-        let base = layers.base
-        base.removeAnimation(forKey: key)
-        switch look.base {
-        case .color(let color):
-          base.contents = nil
-          base.backgroundColor = color
-          base.add(keyframes("backgroundColor", [color, color]), forKey: key)
-        case .colors(let colors):
-          base.contents = nil
-          if base.backgroundColor == nil { base.backgroundColor = colors[0] }
-          base.add(keyframes("backgroundColor", colors), forKey: key)
-        case .image(let image):
-          base.backgroundColor = nil
-          if base.contents == nil { base.contents = image }
-          base.add(keyframes("contents", [image, image]), forKey: key)
-        case .images(let images):
-          base.backgroundColor = nil
-          if base.contents == nil { base.contents = images[0] }
-          base.add(keyframes("contents", images), forKey: key)
-        }
-
-        let masks: [CGImage]? = look.shadow ?? (layers.shadow != nil ? Array(repeating: Self.clearImage, count: count) : nil)
-        if let masks {
-          let overlay = layers.shadow ?? makeOverlay(in: base, below: nil)
-          layers.shadow = overlay
-          overlay.backgroundColor = nil
-          overlay.magnificationFilter = .linear
-          overlay.minificationFilter = .linear
-          overlay.removeAnimation(forKey: key)
-          overlay.add(keyframes("contents", masks, discrete: true), forKey: key)
-        }
-
-        base.removeAnimation(forKey: cullKey)
-        if let pattern = shown[face], pattern.contains(false) {
-          base.add(keyframes("hidden", pattern.map { NSNumber(value: !$0) }, discrete: true), forKey: cullKey)
-        }
-      }
-    }
-  }
-
   /// Discrete keyframes for a loop of evenly spaced samples, each value shown from half a step
   /// before its sample time to half a step after (not from its sample time to the next one)
   private static func discreteLoop(_ keyPath: String, _ values: [Any]) -> CAKeyframeAnimation {
@@ -777,14 +493,7 @@ final class CharacterLayerView: NSView {
 
   private func updateCamera() {
     let view = SkinPose.translation(SIMD3(0, 0, focal)) * cameraWorld().inverse
-    withoutActions {
-      cameraLayer.transform = CATransform3D(view)
-      // Window culling was worked out for the old camera: show those faces until the next window
-      for index in windowFaces where index < faceLayers.count {
-        faceLayers[index].base.removeAnimation(forKey: "c0")
-        faceLayers[index].base.removeAnimation(forKey: "c1")
-      }
-    }
+    withoutActions { cameraLayer.transform = CATransform3D(view) }
     updateVisibility()
   }
 
@@ -796,17 +505,14 @@ final class CharacterLayerView: NSView {
     guard let baker, !visibilityPlans.isEmpty, faceLayers.count == baker.model.faces.count,
           visibility.count == faceLayers.count else { return }
     let eye = self.eye
-    let s = state
     withoutActions {
       for plan in visibilityPlans {
         let count = plan.poses.count
         let loops = plan.duration > 0 && count > 1
         for index in plan.faces {
           let face = baker.model.faces[index]
-          // While spinning, the plan holds limbs / cape at rest: their facing is not known
-          let moving = face.bone == .cape ? s.capeSway : (face.bone != .body && s.walking)
           var pattern: [Bool]?
-          if debugCulling, !face.doubleSided, !(s.rotationDuration > 0 && moving) {
+          if debugCulling, !face.doubleSided {
             let facing = plan.poses.map { baker.facing(face, pose: $0, eye: eye) > 0 }
             // Shown if it faces the eye at this sample or a neighbouring one: never opens a gap
             pattern = (0..<count).map { k in
