@@ -30,10 +30,11 @@ final class SkinLightingBaker {
   let model: SkinLayerModel
   private let shadowLight: SkinLight?
 
-  /// Soft shadow kernel radius in world units (matches shadowRadius 5 on a 1024² map)
-  private let penumbra: Float = 0.3
-  /// Mask resolution per texel
-  static let maskScale = 2
+  /// Soft shadow kernel radius in world units. SceneKit's shadow map (shadowRadius 5 on 1024²)
+  /// gives fairly crisp edges; fitted against its shadows on voxel skins.
+  private let penumbra: Float = 0.08
+  /// Mask resolution per texel (edges are refined adaptively, see `occlusion(pose:faces:)`)
+  static let maskScale = 4
 
   init(model: SkinLayerModel) {
     self.model = model
@@ -283,17 +284,42 @@ final class SkinLightingBaker {
       if let texture = face.texture {
         let s = Self.maskScale
         let w = texture.width * s, h = texture.height * s
-        var values = [Float](repeating: 0, count: w * h)
-        var any = false
-        for y in 0..<h {
-          for x in 0..<w {
-            let fu = (Float(x) + 0.5) / Float(w), fv = 1 - (Float(y) + 0.5) / Float(h)
-            let value = occlusion(at: world(face.origin + face.u * fu + face.v * fv), normal: n, frame: frame, quads: quads)
-            values[y * w + x] = value
-            if value > 0 { any = true }
+        // -1 = not computed yet
+        var values = [Float](repeating: -1, count: w * h)
+        func value(_ x: Int, _ y: Int) -> Float {
+          let i = y * w + x
+          if values[i] >= 0 { return values[i] }
+          let fu = (Float(x) + 0.5) / Float(w), fv = 1 - (Float(y) + 0.5) / Float(h)
+          let v = occlusion(at: world(face.origin + face.u * fu + face.v * fv), normal: n, frame: frame, quads: quads)
+          values[i] = v
+          return v
+        }
+        // Cast rays on a coarse lattice first; only cells whose corners disagree (shadow edges)
+        // get every pixel. Shadows come from whole voxels, so they are wider than a cell.
+        let step = max(1, s / 2)
+        func lattice(_ n: Int) -> [Int] {
+          var r = Array(Swift.stride(from: 0, to: n, by: step))
+          if r.last != n - 1 { r.append(n - 1) }
+          return r
+        }
+        let xs = lattice(w), ys = lattice(h)
+        for j in 0..<(ys.count - 1) {
+          let y0 = ys[j], y1 = ys[j + 1]
+          for i in 0..<(xs.count - 1) {
+            let x0 = xs[i], x1 = xs[i + 1]
+            let a = value(x0, y0)
+            let uniform = a == value(x1, y0) && a == value(x0, y1) && a == value(x1, y1)
+            for y in y0...y1 {
+              for x in x0...x1 where values[y * w + x] < 0 {
+                if uniform { values[y * w + x] = a } else { _ = value(x, y) }
+              }
+            }
           }
         }
-        if any { result[index] = values }
+        for y in 0..<h {
+          for x in 0..<w where values[y * w + x] < 0 { _ = value(x, y) }
+        }
+        if values.contains(where: { $0 > 0 }) { result[index] = values }
       } else {
         let value = occlusion(at: world(face.center), normal: n, frame: frame, quads: quads)
         if value > 0 { result[index] = [value] }
