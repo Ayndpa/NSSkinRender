@@ -211,18 +211,26 @@ final class CharacterLayerView: NSView {
         boneLayers[bone] = layer
       }
 
-      for face in model.faces {
+      let closed = model.closedEdges()
+      for (index, face) in model.faces.enumerated() {
         let layer = CALayer()
         layer.actions = Self.noActions
         layer.bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
         layer.position = .zero
         layer.allowsEdgeAntialiasing = true
-        layer.edgeAntialiasingMask = [.layerLeftEdge, .layerRightEdge, .layerBottomEdge, .layerTopEdge]
+        // Smooth only edges that can be silhouettes: where the next face carries on the surface,
+        // both would only half cover the pixels along the shared edge, leaving a thin line
+        var smoothed: CAEdgeAntialiasingMask = []
+        if !closed[index].contains(.minU) { smoothed.insert(.layerLeftEdge) }
+        if !closed[index].contains(.maxU) { smoothed.insert(.layerRightEdge) }
+        if !closed[index].contains(.minV) { smoothed.insert(.layerBottomEdge) }
+        if !closed[index].contains(.maxV) { smoothed.insert(.layerTopEdge) }
+        layer.edgeAntialiasingMask = smoothed
         layer.magnificationFilter = .nearest
         layer.minificationFilter = .nearest
 
         // Faces keep their exact size: grown faces would poke out past the corners of voxels
-        // and get sorted in front of their neighbors, drawing thin lines across the skin
+        // or under their neighbours, and get sorted in front of them, drawing lines across the skin
         let u = face.u, v = face.v
         let cross = simd_cross(face.u, face.v)
         let n = simd_length(cross) > 0 ? simd_normalize(cross) : face.normal
@@ -454,6 +462,7 @@ final class CharacterLayerView: NSView {
     overlay.actions = Self.noActions
     overlay.frame = base.bounds
     overlay.allowsEdgeAntialiasing = true
+    overlay.edgeAntialiasingMask = base.edgeAntialiasingMask
     if let sibling {
       base.insertSublayer(overlay, below: sibling)
     } else {
